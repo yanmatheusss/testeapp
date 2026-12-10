@@ -1,0 +1,154 @@
+package com.example.core
+
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+data class SimpleDateKey(
+    val year: Int,
+    val month: Int, // 0-based (0 = Jan, 11 = Dec)
+    val dayOfMonth: Int
+) {
+    fun toEpochDayStartMillis(): Long {
+        return Calendar.getInstance().apply {
+            set(year, month, dayOfMonth, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    companion object {
+        fun today(): SimpleDateKey {
+            val cal = Calendar.getInstance()
+            return SimpleDateKey(
+                year = cal.get(Calendar.YEAR),
+                month = cal.get(Calendar.MONTH),
+                dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+            )
+        }
+
+        fun fromMillis(millis: Long): SimpleDateKey {
+            val cal = Calendar.getInstance().apply { timeInMillis = millis }
+            return SimpleDateKey(
+                year = cal.get(Calendar.YEAR),
+                month = cal.get(Calendar.MONTH),
+                dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+            )
+        }
+    }
+}
+
+object DateTimeUtils {
+    private val ptBr = Locale("pt", "BR")
+
+    fun formatClockHm(millis: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("HH:mm", ptBr)
+        return sdf.format(Date(millis))
+    }
+
+    fun formatClockSeconds(millis: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("ss", ptBr)
+        return sdf.format(Date(millis))
+    }
+
+    fun formatFullDate(millis: Long = System.currentTimeMillis()): String {
+        val sdf = SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", ptBr)
+        val raw = sdf.format(Date(millis))
+        return raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase(ptBr) else it.toString() }
+    }
+
+    fun formatMonthYear(year: Int, month: Int): String {
+        val cal = Calendar.getInstance().apply { set(year, month, 1) }
+        val sdf = SimpleDateFormat("MMMM yyyy", ptBr)
+        val raw = sdf.format(cal.time)
+        return raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase(ptBr) else it.toString() }
+    }
+
+    fun formatShortDate(millis: Long): String {
+        val sdf = SimpleDateFormat("dd/MM/yyyy", ptBr)
+        return sdf.format(Date(millis))
+    }
+
+    fun formatDayOfWeekShort(isoDate: String): String {
+        return try {
+            val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val date = parser.parse(isoDate) ?: return isoDate
+            val todayStr = parser.format(Date())
+            if (isoDate == todayStr) return "Hoje"
+            val out = SimpleDateFormat("EEE", ptBr)
+            out.format(date).replace(".", "").replaceFirstChar { it.titlecase(ptBr) }
+        } catch (_: Exception) {
+            isoDate
+        }
+    }
+
+    fun formatHourLabel(isoDateTime: String): String {
+        // Expects "yyyy-MM-dd'T'HH:mm"
+        return if (isoDateTime.length >= 16) isoDateTime.substring(11, 16) else isoDateTime
+    }
+
+    fun formatSunTime(isoDateTime: String): String {
+        return if (isoDateTime.length >= 16) isoDateTime.substring(11, 16) else "--:--"
+    }
+
+    fun buildMonthGrid(year: Int, month: Int): List<SimpleDateKey?> {
+        val cal = Calendar.getInstance().apply {
+            set(year, month, 1, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val firstDayOfWeek = cal.get(Calendar.DAY_OF_WEEK) - 1 // Sunday = 0
+        val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val cells = mutableListOf<SimpleDateKey?>()
+        repeat(firstDayOfWeek) { cells.add(null) }
+        for (day in 1..daysInMonth) {
+            cells.add(SimpleDateKey(year, month, day))
+        }
+        while (cells.size % 7 != 0) {
+            cells.add(null)
+        }
+        return cells
+    }
+
+    fun buildWeekDays(anchor: SimpleDateKey): List<SimpleDateKey> {
+        val cal = Calendar.getInstance().apply {
+            set(anchor.year, anchor.month, anchor.dayOfMonth, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+            set(Calendar.DAY_OF_WEEK, Calendar.SUNDAY)
+        }
+        val result = mutableListOf<SimpleDateKey>()
+        repeat(7) {
+            result.add(
+                SimpleDateKey(
+                    year = cal.get(Calendar.YEAR),
+                    month = cal.get(Calendar.MONTH),
+                    dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+                )
+            )
+            cal.add(Calendar.DAY_OF_MONTH, 1)
+        }
+        return result
+    }
+
+    fun isHourInNightRange(currentHour: Int, startHour: Int, endHour: Int): Boolean {
+        return if (startHour == endHour) {
+            false
+        } else if (startHour < endHour) {
+            currentHour in startHour until endHour
+        } else {
+            currentHour >= startHour || currentHour < endHour
+        }
+    }
+
+    fun parseTimeToMillisOnDate(dateMillis: Long, timeHHmm: String): Long {
+        val parts = timeHHmm.split(":")
+        val hour = parts.getOrNull(0)?.toIntOrNull() ?: 9
+        val minute = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        return Calendar.getInstance().apply {
+            timeInMillis = dateMillis
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+}

@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Smart Deck</string>
+    <string name="nav_dashboard">Painel</string>
+    <string name="nav_weather">Clima</string>
+    <string name="nav_calendar">Agenda</string>
+    <string name="nav_alexa">Alexa</string>
+    <string name="nav_settings">Ajustes</string>
+    <string name="notif_channel_reminders_name">Lembretes da Agenda</string>
+    <string name="notif_channel_reminders_desc">Notificações de compromissos agendados no Smart Deck</string>
+    <string name="notif_channel_boot_name">Modo Painel Permanente</string>
+    <string name="notif_channel_boot_desc">Acesso rápido para iniciar o Smart Deck após ligar o aparelho</string>
+</resources>

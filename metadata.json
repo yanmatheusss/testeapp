@@ -1,0 +1,6 @@
+{
+  "name": "Smart Deck",
+  "description": "Painel inteligente residencial para Android (Beta 0.0.02) com 5 telas rotativas de transição suave configuráveis 100% via Web LAN, clima a cada 1 minuto, fotos/GIF, calendário e Alexa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
