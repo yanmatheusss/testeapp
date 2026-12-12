@@ -1,24 +1,34 @@
 package com.example
 
+import android.app.AlarmManager
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import com.example.data.local.SmartDeckDatabase
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.remote.server.LanWebServer
 import com.example.data.remote.weather.OpenMeteoForecastApi
 import com.example.data.remote.weather.OpenMeteoGeocodingApi
+import com.example.data.remote.weather.SatelliteRepository
+import com.example.data.remote.weather.WindyPointForecastService
 import com.example.data.repository.CalendarRepository
-import com.example.data.repository.SmartHomeRepository
+import com.example.data.repository.NewsRepository
 import com.example.data.repository.WeatherRepository
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context) {
@@ -28,8 +38,25 @@ class AppContainer(context: Context) {
         .addLast(KotlinJsonAdapterFactory())
         .build()
 
-    // Battery-optimized OkHttpClient (no verbose body/header logging overhead)
+    // Battery & radio optimized OkHttpClient with disk HTTP cache, redirects and proper User-Agent
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .cache(Cache(File(appContext.cacheDir, "smart_deck_http_cache"), 32L * 1024L * 1024L))
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .addInterceptor { chain ->
+            val req = chain.request()
+            val next = if (req.header("User-Agent") == null) {
+                req.newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 SmartDeck/1.3.5"
+                    )
+                    .build()
+            } else {
+                req
+            }
+            chain.proceed(next)
+        }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
@@ -52,11 +79,20 @@ class AppContainer(context: Context) {
     val database: SmartDeckDatabase = SmartDeckDatabase.getInstance(appContext)
     val settingsDataStore: SettingsDataStore = SettingsDataStore(appContext)
 
+    val windyService: WindyPointForecastService = WindyPointForecastService(okHttpClient)
+    val satelliteRepository: SatelliteRepository = SatelliteRepository(
+        context = appContext,
+        okHttpClient = okHttpClient,
+        windyService = windyService,
+        settingsDataStore = settingsDataStore
+    )
+
     val weatherRepository: WeatherRepository = WeatherRepository(
         context = appContext,
         cityDao = database.favoriteCityDao(),
         forecastApi = forecastApi,
         geocodingApi = geocodingApi,
+        windyService = windyService,
         settingsDataStore = settingsDataStore,
         moshi = moshi
     )
@@ -66,9 +102,9 @@ class AppContainer(context: Context) {
         eventDao = database.calendarEventDao()
     )
 
-    val smartHomeRepository: SmartHomeRepository = SmartHomeRepository(
+    val newsRepository: NewsRepository = NewsRepository(
         okHttpClient = okHttpClient,
-        moshi = moshi
+        newsDao = database.newsArticleDao()
     )
 
     val lanWebServer: LanWebServer = LanWebServer(
@@ -76,11 +112,11 @@ class AppContainer(context: Context) {
         settingsDataStore = settingsDataStore,
         weatherRepository = weatherRepository,
         calendarRepository = calendarRepository,
-        smartHomeRepository = smartHomeRepository
+        newsRepository = newsRepository
     )
 }
 
-class SmartDeckApplication : Application() {
+class SmartDeckApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
@@ -90,6 +126,20 @@ class SmartDeckApplication : Application() {
         container.lanWebServer.start(8765)
         createNotificationChannels()
         installCrashRecoveryHandler()
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient { container.okHttpClient }
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .respectCacheHeaders(false)
+            .build()
     }
 
     private fun createNotificationChannels() {
@@ -109,8 +159,17 @@ class SmartDeckApplication : Application() {
             ).apply {
                 description = getString(R.string.notif_channel_boot_desc)
             }
+            val keepAlive = NotificationChannel(
+                CHANNEL_KEEPALIVE,
+                getString(R.string.notif_channel_keepalive_name),
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                description = getString(R.string.notif_channel_keepalive_desc)
+                setShowBadge(false)
+            }
             nm.createNotificationChannel(reminders)
             nm.createNotificationChannel(boot)
+            nm.createNotificationChannel(keepAlive)
         }
     }
 
@@ -120,13 +179,22 @@ class SmartDeckApplication : Application() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val lastCrash = prefs.getLong("last_crash_ms", 0L)
             val now = System.currentTimeMillis()
-            if (now - lastCrash > 15_000L) {
+            if (now - lastCrash > 8_000L) {
                 prefs.edit().putLong("last_crash_ms", now).apply()
-                val restartIntent = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                    putExtra("recovered_from_crash", true)
+                runCatching {
+                    val restartIntent = Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        putExtra("recovered_from_crash", true)
+                    }
+                    val pi = PendingIntent.getActivity(
+                        this,
+                        9091,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    am?.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 500L, pi)
                 }
-                runCatching { startActivity(restartIntent) }
             }
             defaultHandler?.uncaughtException(thread, throwable)
         }
@@ -135,5 +203,6 @@ class SmartDeckApplication : Application() {
     companion object {
         const val CHANNEL_REMINDERS = "smart_deck_reminders"
         const val CHANNEL_BOOT = "smart_deck_boot"
+        const val CHANNEL_KEEPALIVE = "smart_deck_keepalive"
     }
 }

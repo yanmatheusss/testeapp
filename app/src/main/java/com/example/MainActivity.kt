@@ -2,7 +2,10 @@ package com.example
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +18,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.prefs.OrientationMode
+import com.example.system.PanelKeepAliveService
 import com.example.ui.SmartDeckRoot
 import com.example.ui.viewmodel.SmartDeckViewModel
 
@@ -28,13 +32,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIntentData(intent)
-
-        val app = application as SmartDeckApplication
+        PanelKeepAliveService.startSafely(this)
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val nightActive by viewModel.isNightModeCurrentlyActive.collectAsStateWithLifecycle()
+            val sleepActive by viewModel.isSleepModeCurrentlyActive.collectAsStateWithLifecycle()
 
             LaunchedEffect(settings.keepScreenOn) {
                 if (settings.keepScreenOn) {
@@ -55,15 +58,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(settings.brightnessLevel, nightActive) {
+            LaunchedEffect(settings.brightnessLevel, settings.sleepBrightness, nightActive, sleepActive) {
                 val lp = window.attributes
                 lp.screenBrightness = when {
+                    sleepActive -> settings.sleepBrightness.coerceIn(0.01f, 0.20f)
                     nightActive && settings.brightnessLevel < 0f -> 0.12f
                     nightActive && settings.brightnessLevel > 0.25f -> 0.15f
                     settings.brightnessLevel >= 0.05f -> settings.brightnessLevel.coerceIn(0.05f, 1.0f)
                     else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 }
                 window.attributes = lp
+
+                // Also dim system brightness if user granted WRITE_SETTINGS permission
+                if (sleepActive && canWriteSystemSettings()) {
+                    runCatching {
+                        val sysVal = (settings.sleepBrightness.coerceIn(0.01f, 0.20f) * 255).toInt().coerceIn(2, 50)
+                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, sysVal)
+                    }
+                }
             }
 
             LaunchedEffect(settings.orientationMode) {
@@ -76,22 +89,39 @@ class MainActivity : ComponentActivity() {
 
             SmartDeckRoot(
                 viewModel = viewModel,
-                container = app.container
+                canWriteBrightnessSettings = { canWriteSystemSettings() },
+                onRequestWriteBrightnessPermission = { requestWriteSettingsPermission() }
             )
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIntentData(intent)
+    override fun onStart() {
+        super.onStart()
+        viewModel.setForegroundActive(true)
     }
 
-    private fun handleIntentData(intent: Intent?) {
-        val data = intent?.data ?: return
-        if (data.scheme == "smartdeck" && data.host == "alexa") {
-            val payload = data.fragment ?: data.query ?: return
-            viewModel.handleAlexaOAuthRedirect(payload)
+    override fun onStop() {
+        viewModel.setForegroundActive(false)
+        super.onStop()
+    }
+
+    private fun canWriteSystemSettings(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.System.canWrite(this)
+        } else {
+            true
+        }
+    }
+
+    private fun requestWriteSettingsPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                    data = Uri.parse("package:$packageName")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            }
         }
     }
 }

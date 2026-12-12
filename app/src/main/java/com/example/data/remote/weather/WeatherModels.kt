@@ -16,7 +16,12 @@ enum class WeatherConditionType {
 data class WeatherAlert(
     val title: String,
     val description: String,
-    val severity: AlertSeverity
+    val severity: AlertSeverity,
+    val isCivilDefense: Boolean = false,
+    val source: String = "Monitoramento Climático",
+    val startedLabel: String = "",
+    val expiresLabel: String = "",
+    val instruction: String = ""
 )
 
 enum class AlertSeverity { INFO, WARNING, SEVERE }
@@ -27,7 +32,8 @@ data class HourlyForecastPoint(
     val temperatureC: Double,
     val rainProbability: Int,
     val weatherCode: Int,
-    val uvIndex: Double
+    val uvIndex: Double,
+    val windSpeedKmh: Double = 0.0
 )
 
 data class DailyForecastPoint(
@@ -40,6 +46,12 @@ data class DailyForecastPoint(
     val uvIndexMax: Double,
     val sunrise: String,
     val sunset: String
+)
+
+data class TemperatureTrendInfo(
+    val message: String,
+    val isCooling: Boolean,
+    val deltaAvgC: Double
 )
 
 data class WeatherSnapshot(
@@ -62,29 +74,61 @@ data class WeatherSnapshot(
     val hourly24: List<HourlyForecastPoint>,
     val daily7: List<DailyForecastPoint>,
     val alerts: List<WeatherAlert>,
-    val updatedAtMillis: Long
+    val updatedAtMillis: Long,
+    val dataSourceLabel: String = "Open-Meteo",
+    val windGustKmh: Double? = null,
+    val cloudCoverPercent: Int? = null
 )
 
 object WeatherMapper {
-    fun describeWmoCode(code: Int): String = when (code) {
-        0 -> "Céu limpo"
-        1 -> "Predominantemente limpo"
+    fun describeWmoCode(code: Int, isDay: Boolean = true): String = when (code) {
+        0 -> if (isDay) "Limpo (Dia · Sol)" else "Limpo (Noite · Lua)"
+        1 -> if (isDay) "Tempo abrindo (Sol)" else "Noite limpa (Lua)"
         2 -> "Parcialmente nublado"
         3 -> "Nublado"
-        45, 48 -> "Nevoeiro"
-        51, 53, 55 -> "Garoa"
+        45, 48 -> "Neblina"
+        51, 53, 55 -> "Chuva leve / Garoa"
         56, 57 -> "Garoa congelante"
         61 -> "Chuva leve"
         63 -> "Chuva moderada"
         65 -> "Chuva forte"
         66, 67 -> "Chuva congelante"
         71, 73, 75, 77 -> "Neve"
-        80, 81 -> "Pancadas de chuva"
-        82 -> "Pancadas intensas"
+        80 -> "Pancadas de chuva leve"
+        81 -> "Pancadas de chuva"
+        82 -> "Chuva intensa / Tempo severo"
         85, 86 -> "Pancadas de neve"
-        95 -> "Trovoada"
-        96, 99 -> "Tempestade com granizo"
+        95 -> "Trovoadas"
+        96 -> "Relâmpagos por perto"
+        99 -> "Tempestade · Tempo severo"
         else -> "Condição variável"
+    }
+
+    fun describeDetailedStatus(snapshot: WeatherSnapshot): String {
+        val code = snapshot.weatherCode
+        val next1 = snapshot.hourly24.getOrNull(1)
+        val next2 = snapshot.hourly24.getOrNull(2)
+        val upcomingRain = maxOf(next1?.rainProbability ?: 0, next2?.rainProbability ?: 0)
+        val upcomingCode = next1?.weatherCode ?: code
+
+        return when {
+            code == 99 || snapshot.windSpeedKmh >= 60.0 -> "Tempestade · Tempo severo"
+            code == 96 -> "Relâmpagos por perto"
+            code == 95 -> "Trovoadas"
+            code in listOf(65, 82) -> "Chuva forte"
+            code in listOf(61, 63, 80, 81) && (next1?.rainProbability ?: 100) < 25 && upcomingCode <= 2 ->
+                "Chuva passando · Tempo abrindo"
+            code in listOf(51, 53, 55, 61, 80) -> "Chuva leve"
+            code in listOf(63, 81) -> "Chuva moderada"
+            code in listOf(45, 48) -> "Neblina"
+            upcomingCode in listOf(95, 96, 99) -> "Relâmpagos por perto em breve"
+            code <= 3 && (upcomingRain >= 65 || upcomingCode in 51..99) -> "Chuva em breve"
+            code == 3 && upcomingCode in 0..2 -> "Tempo abrindo"
+            code == 3 -> "Nublado"
+            code == 2 -> "Parcialmente nublado"
+            code == 0 || code == 1 -> if (snapshot.isDay) "Limpo (Dia · Sol)" else "Limpo (Noite · Lua)"
+            else -> describeWmoCode(code, snapshot.isDay)
+        }
     }
 
     fun conditionType(code: Int, isDay: Boolean): WeatherConditionType = when (code) {
@@ -120,27 +164,29 @@ object WeatherMapper {
         windKmh: Double,
         uvNow: Double,
         uvMaxToday: Double,
-        rainProbMaxToday: Int
+        rainProbMaxToday: Int,
+        startedLabel: String = ""
     ): List<WeatherAlert> {
         val alerts = mutableListOf<WeatherAlert>()
-        if (currentCode in listOf(95, 96, 99)) {
+        if (currentCode in listOf(95, 96, 99) || windKmh >= 65.0) {
             alerts += WeatherAlert(
-                title = "Alerta de Tempestade Elétrica",
-                description = "Raios e rajadas fortes detectados nas condições atuais.",
-                severity = AlertSeverity.SEVERE
+                title = "Alerta Defesa Civil · Tempestade Severa",
+                description = "Risco de raios, ventos intensos e alagamentos pontuais na região.",
+                severity = AlertSeverity.SEVERE,
+                isCivilDefense = true,
+                source = "Defesa Civil · Monitoramento",
+                startedLabel = startedLabel,
+                instruction = "Evite áreas abertas, árvores e locais alagados. Emergência: 199."
             )
-        } else if (currentCode in listOf(65, 82)) {
+        } else if (currentCode in listOf(65, 82) || windKmh >= 50.0) {
             alerts += WeatherAlert(
-                title = "Chuva Intensa",
-                description = "Volume elevado de precipitação previsto para esta região.",
-                severity = AlertSeverity.WARNING
-            )
-        }
-        if (windKmh >= 45.0) {
-            alerts += WeatherAlert(
-                title = "Ventos Fortes (${windKmh.toInt()} km/h)",
-                description = "Rajadas de vento acima de 45 km/h registradas.",
-                severity = AlertSeverity.WARNING
+                title = "Aviso Defesa Civil · Chuva Forte / Rajadas",
+                description = "Volume elevado de precipitação ou ventos de ${windKmh.toInt()} km/h.",
+                severity = AlertSeverity.WARNING,
+                isCivilDefense = true,
+                source = "Defesa Civil · Monitoramento",
+                startedLabel = startedLabel,
+                instruction = "Redobre atenção no trânsito e acompanhe comunicados locais (199)."
             )
         }
         val maxUv = maxOf(uvNow, uvMaxToday)
@@ -159,5 +205,48 @@ object WeatherMapper {
             )
         }
         return alerts
+    }
+
+    /**
+     * Detects meaningful cooling or warming trend over the next 4 days compared to today.
+     * Returns null when temperatures remain stable.
+     */
+    fun computeFourDayTrend(snapshot: WeatherSnapshot): TemperatureTrendInfo? {
+        val daily = snapshot.daily7
+        if (daily.size < 3) return null
+        val today = daily.first()
+        val next4 = daily.drop(1).take(4)
+        if (next4.isEmpty()) return null
+
+        val todayMean = (today.maxTempC + today.minTempC) / 2.0
+        val next4Mean = next4.map { (it.maxTempC + it.minTempC) / 2.0 }.average()
+        val deltaAvg = next4Mean - todayMean
+
+        val minNext = next4.minOf { it.minTempC }.toInt()
+        val maxNext = next4.maxOf { it.maxTempC }.toInt()
+
+        return when {
+            deltaAvg <= -3.5 -> TemperatureTrendInfo(
+                message = "Previsão de queda acentuada na temperatura para os próximos 4 dias (${minNext}° a ${maxNext}°C)",
+                isCooling = true,
+                deltaAvgC = deltaAvg
+            )
+            deltaAvg <= -1.2 -> TemperatureTrendInfo(
+                message = "Previsão de leve queda na temperatura para os próximos 4 dias (${minNext}° a ${maxNext}°C)",
+                isCooling = true,
+                deltaAvgC = deltaAvg
+            )
+            deltaAvg >= 3.5 -> TemperatureTrendInfo(
+                message = "Previsão de forte alta nas temperaturas para os próximos 4 dias (${minNext}° a ${maxNext}°C)",
+                isCooling = false,
+                deltaAvgC = deltaAvg
+            )
+            deltaAvg >= 1.2 -> TemperatureTrendInfo(
+                message = "Previsão de alta nas temperaturas para os próximos 4 dias (${minNext}° a ${maxNext}°C)",
+                isCooling = false,
+                deltaAvgC = deltaAvg
+            )
+            else -> null
+        }
     }
 }

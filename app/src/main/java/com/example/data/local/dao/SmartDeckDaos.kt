@@ -5,9 +5,11 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import com.example.data.local.entity.CalendarEventEntity
 import com.example.data.local.entity.FavoriteCityEntity
+import com.example.data.local.entity.NewsArticleEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -59,4 +61,30 @@ interface CalendarEventDao {
 
     @Query("DELETE FROM calendar_events WHERE source = :source")
     suspend fun deleteBySource(source: String)
+}
+
+@Dao
+interface NewsArticleDao {
+    @Query("SELECT * FROM news_articles ORDER BY id ASC LIMIT 5")
+    fun observeTop5(): Flow<List<NewsArticleEntity>>
+
+    @Query("SELECT * FROM news_articles ORDER BY id ASC LIMIT 5")
+    suspend fun getTop5Once(): List<NewsArticleEntity>
+
+    @Query("SELECT MAX(fetchedAtMillis) FROM news_articles")
+    suspend fun getLastFetchedAt(): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(articles: List<NewsArticleEntity>)
+
+    @Query("DELETE FROM news_articles")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll5(articles: List<NewsArticleEntity>) {
+        clearAll()
+        if (articles.isNotEmpty()) {
+            insertAll(articles.take(5))
+        }
+    }
 }

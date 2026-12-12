@@ -26,3 +26,16 @@ data class CalendarEventEntity(
     val colorHex: Long = 0xFF38BDF8L,
     val source: String = "LOCAL"
 )
+
+@Entity(tableName = "news_articles")
+data class NewsArticleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val description: String = "",
+    val imageUrl: String = "",
+    val source: String = "Notícias",
+    val link: String = "",
+    val pubDate: String = "",
+    val queryTag: String = "",
+    val fetchedAtMillis: Long = System.currentTimeMillis()
+)

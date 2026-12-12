@@ -8,14 +8,17 @@ import com.example.core.DateTimeUtils
 import com.example.data.local.dao.FavoriteCityDao
 import com.example.data.local.entity.FavoriteCityEntity
 import com.example.data.local.prefs.SettingsDataStore
+import com.example.data.remote.weather.AlertSeverity
 import com.example.data.remote.weather.DailyForecastPoint
 import com.example.data.remote.weather.GeocodingResultDto
 import com.example.data.remote.weather.HourlyForecastPoint
 import com.example.data.remote.weather.OpenMeteoForecastApi
 import com.example.data.remote.weather.OpenMeteoForecastResponse
 import com.example.data.remote.weather.OpenMeteoGeocodingApi
+import com.example.data.remote.weather.WeatherAlert
 import com.example.data.remote.weather.WeatherMapper
 import com.example.data.remote.weather.WeatherSnapshot
+import com.example.data.remote.weather.WindyPointForecastService
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
@@ -25,9 +28,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 class WeatherRepository(
@@ -35,6 +44,7 @@ class WeatherRepository(
     private val cityDao: FavoriteCityDao,
     private val forecastApi: OpenMeteoForecastApi,
     private val geocodingApi: OpenMeteoGeocodingApi,
+    private val windyService: WindyPointForecastService,
     private val settingsDataStore: SettingsDataStore,
     private val moshi: Moshi
 ) {
@@ -42,6 +52,18 @@ class WeatherRepository(
     val selectedCity: Flow<FavoriteCityEntity?> = cityDao.observeSelectedCity()
 
     private val forecastAdapter = moshi.adapter(OpenMeteoForecastResponse::class.java)
+
+    private val alertHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile
+    private var cachedInmetAlerts: Triple<String, Long, List<WeatherAlert>>? = null
+
+    @Volatile
+    var lastWindyStatusMessage: String? = null
+        private set
 
     suspend fun ensureDefaultCity() {
         if (cityDao.countCities() == 0) {
@@ -67,7 +89,8 @@ class WeatherRepository(
             response = parsed,
             cityName = city?.name ?: cityLabel ?: "Local",
             regionLabel = listOfNotNull(city?.region?.takeIf { it.isNotBlank() }, city?.country?.takeIf { it.isNotBlank() }).joinToString(", "),
-            updatedAtMillis = updatedMs ?: System.currentTimeMillis()
+            updatedAtMillis = updatedMs ?: System.currentTimeMillis(),
+            civilDefenseAlerts = cachedInmetAlerts?.third.orEmpty()
         )
     }
 
@@ -95,8 +118,226 @@ class WeatherRepository(
                 city.region.takeIf { it.isNotBlank() },
                 city.country.takeIf { it.isNotBlank() }
             ).joinToString(", ")
-            mapResponseToSnapshot(response, city.name, regionLabel, fetchedAt)
+
+            val civilDefenseAlerts = fetchInmetCivilDefenseAlerts(
+                cityName = city.name,
+                region = city.region,
+                lat = city.latitude,
+                lon = city.longitude
+            )
+
+            val baseSnapshot = mapResponseToSnapshot(response, city.name, regionLabel, fetchedAt, civilDefenseAlerts)
+
+            val currentSettings = settingsDataStore.settingsFlow.first()
+            val secretWindy = com.example.BuildConfig.WINDY_API_KEY.trim()
+                .takeIf { it.isNotBlank() && it != "MY_WINDY_API_KEY" }
+                .orEmpty()
+            val windyKey = currentSettings.windyApiKey.trim().ifBlank { secretWindy }
+            if (windyKey.isNotBlank()) {
+                val windyModel = currentSettings.windyModel.trim().ifBlank { "gfs" }
+                val windyRes = windyService.fetchPointForecast(
+                    latitude = city.latitude,
+                    longitude = city.longitude,
+                    model = windyModel,
+                    apiKey = windyKey
+                )
+                windyRes.fold(
+                    onSuccess = { wr ->
+                        lastWindyStatusMessage = "Windy (${wr.modelUsed.uppercase()}) conectado"
+                        blendWindyIntoSnapshot(baseSnapshot, wr)
+                    },
+                    onFailure = { err ->
+                        lastWindyStatusMessage = err.localizedMessage ?: "Erro na API Windy"
+                        baseSnapshot
+                    }
+                )
+            } else {
+                lastWindyStatusMessage = null
+                baseSnapshot
+            }
         }
+    }
+
+    private fun blendWindyIntoSnapshot(
+        base: WeatherSnapshot,
+        windy: com.example.data.remote.weather.WindyPointForecastResult
+    ): WeatherSnapshot {
+        val nowMs = System.currentTimeMillis()
+        val nearest = windy.samples.minByOrNull { kotlin.math.abs(it.timestampMs - nowMs) } ?: return base
+        return base.copy(
+            currentTempC = nearest.tempC ?: base.currentTempC,
+            humidityPercent = nearest.humidityPercent ?: base.humidityPercent,
+            windSpeedKmh = nearest.windSpeedKmh ?: base.windSpeedKmh,
+            windDirectionDeg = nearest.windDirectionDeg ?: base.windDirectionDeg,
+            pressureHpa = nearest.pressureHpa ?: base.pressureHpa,
+            dataSourceLabel = "Windy ${windy.modelUsed.uppercase()} + INMET",
+            windGustKmh = nearest.gustKmh,
+            cloudCoverPercent = nearest.cloudCoverPercent
+        )
+    }
+
+    /**
+     * Queries Brazil's official INMET Alert-AS endpoint (apiprevmet3.inmet.gov.br/avisos/ativos)
+     * and matches active alerts against the selected city/state/coordinates.
+     */
+    private fun fetchInmetCivilDefenseAlerts(
+        cityName: String,
+        region: String,
+        lat: Double,
+        lon: Double
+    ): List<WeatherAlert> {
+        val now = System.currentTimeMillis()
+        val normCity = normalizeText(cityName)
+        val normRegion = normalizeText(region)
+        val cityKey = "$normCity|$normRegion"
+        val cached = cachedInmetAlerts
+        val rawBody: String = if (cached != null && cached.first == cityKey && now - cached.second < 2 * 60_000L) {
+            return cached.third
+        } else {
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://apiprevmet3.inmet.gov.br/avisos/ativos")
+                    .header("User-Agent", "SmartDeck/1.3.5 Android")
+                    .get()
+                    .build()
+                alertHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
+            }.getOrDefault("")
+        }
+
+        if (rawBody.isBlank()) return emptyList()
+
+        val matched = mutableListOf<WeatherAlert>()
+
+        runCatching {
+            val items = mutableListOf<JSONObject>()
+            val trimmed = rawBody.trim()
+            if (trimmed.startsWith("{")) {
+                val root = JSONObject(trimmed)
+                listOf("hoje", "futuro", "avisos").forEach { key ->
+                    val arr = root.optJSONArray(key)
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { items.add(it) }
+                    }
+                }
+            } else if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { items.add(it) }
+            }
+
+            for (obj in items) {
+                val municipios = normalizeText(obj.optString("municipios"))
+                val estados = normalizeText(obj.optString("estados"))
+                val area = normalizeText(obj.optString("regiao"))
+                val poly = obj.optString("poligono")
+
+                val cityHit = normCity.length >= 3 && municipios.contains(normCity)
+                val polyHit = isPointInsidePolygonString(lat, lon, poly)
+                val stateHit = normRegion.length >= 2 && (estados.contains(normRegion) || area.contains(normRegion))
+
+                if (cityHit || polyHit || (municipios.isBlank() && stateHit)) {
+                    val sevRaw = obj.optString("severidade").lowercase(Locale.ROOT)
+                    val severity = when {
+                        sevRaw.contains("grande") -> AlertSeverity.SEVERE
+                        sevRaw.contains("perigo") && !sevRaw.contains("potencial") -> AlertSeverity.WARNING
+                        else -> AlertSeverity.INFO
+                    }
+                    val title = obj.optString("descricao").ifBlank { "Aviso Meteorológico" }
+                    val severidadeLabel = obj.optString("severidade").ifBlank { "Atenção" }
+                    val inicioRaw = obj.optString("inicio").ifBlank { obj.optString("data_inicio") }
+                    val inicioLabel = formatInmetDateLabel(inicioRaw)
+                    val fimLabel = formatInmetDateLabel(obj.optString("fim").ifBlank { obj.optString("data_fim") })
+                    val risks = parseStringArrayText(obj.opt("riscos"))
+                    val instructions = parseStringArrayText(obj.opt("instrucoes"))
+
+                    matched += WeatherAlert(
+                        title = "Defesa Civil / INMET · $title ($severidadeLabel)",
+                        description = risks.ifBlank { "Alerta oficial ativo para $cityName e região." },
+                        severity = severity,
+                        isCivilDefense = true,
+                        source = "Defesa Civil / INMET",
+                        startedLabel = inicioLabel,
+                        expiresLabel = if (fimLabel.isNotBlank()) "Válido até $fimLabel" else "",
+                        instruction = instructions.ifBlank { "Em emergência acione a Defesa Civil (199) ou Bombeiros (193)." }
+                    )
+                }
+            }
+        }
+
+        val finalAlerts = matched.distinctBy { it.title }.take(3)
+        cachedInmetAlerts = Triple(cityKey, now, finalAlerts)
+        return finalAlerts
+    }
+
+    private fun formatInmetDateLabel(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isBlank()) return ""
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm",
+            "dd/MM/yyyy HH:mm:ss",
+            "dd/MM/yyyy HH:mm"
+        )
+        val outFmt = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR"))
+        val normalized = clean.take(19)
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply { isLenient = true }.parse(normalized)
+            }.getOrNull()
+            if (parsed != null) return outFmt.format(parsed)
+        }
+        return clean.take(16).replace("T", " ")
+    }
+
+    private fun parseStringArrayText(raw: Any?): String {
+        return when (raw) {
+            is JSONArray -> (0 until raw.length()).mapNotNull { raw.optString(it).takeIf { s -> s.isNotBlank() } }
+                .take(2)
+                .joinToString(" ")
+            is String -> raw.trim()
+            else -> ""
+        }
+    }
+
+    private fun isPointInsidePolygonString(lat: Double, lon: Double, polyRaw: String): Boolean {
+        if (polyRaw.isBlank()) return false
+        return runCatching {
+            val coords = mutableListOf<Pair<Double, Double>>()
+            val arr = JSONArray(polyRaw)
+            val ring = if (arr.length() > 0 && arr.opt(0) is JSONArray && (arr.optJSONArray(0)?.opt(0) is JSONArray)) {
+                arr.optJSONArray(0) ?: return false
+            } else arr
+            for (i in 0 until ring.length()) {
+                val pt = ring.optJSONArray(i) ?: continue
+                if (pt.length() >= 2) {
+                    val pLon = pt.optDouble(0)
+                    val pLat = pt.optDouble(1)
+                    coords.add(pLat to pLon)
+                }
+            }
+            if (coords.size < 3) return false
+            var inside = false
+            var j = coords.lastIndex
+            for (i in coords.indices) {
+                val xi = coords[i].first
+                val yi = coords[i].second
+                val xj = coords[j].first
+                val yj = coords[j].second
+                val intersect = ((yi > lon) != (yj > lon)) &&
+                    (lat < (xj - xi) * (lon - yi) / ((yj - yi).takeIf { it != 0.0 } ?: 1e-9) + xi)
+                if (intersect) inside = !inside
+                j = i
+            }
+            inside
+        }.getOrDefault(false)
+    }
+
+    private fun normalizeText(input: String): String {
+        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
+        return Regex("\\p{InCombiningDiacriticalMarks}+").replace(decomposed, "").lowercase(Locale.ROOT)
     }
 
     suspend fun searchCities(query: String): Result<List<GeocodingResultDto>> = withContext(Dispatchers.IO) {
@@ -125,11 +366,26 @@ class WeatherRepository(
             )
         )
         cityDao.selectCity(id)
+        cachedInmetAlerts = null
+    }
+
+    suspend fun setCustomCoordinateLocation(label: String, latitude: Double, longitude: Double) {
+        val cleanName = label.trim().ifBlank {
+            String.format(Locale.US, "Ponto %.2f, %.2f", latitude, longitude)
+        }
+        addAndSelectCity(
+            name = cleanName,
+            region = "Coordenada Exata",
+            country = "",
+            latitude = latitude.coerceIn(-85.0, 85.0),
+            longitude = longitude.coerceIn(-180.0, 180.0)
+        )
     }
 
     suspend fun selectCity(cityId: Long) {
         cityDao.clearSelection()
         cityDao.selectCity(cityId)
+        cachedInmetAlerts = null
     }
 
     suspend fun deleteCity(city: FavoriteCityEntity) {
@@ -139,6 +395,7 @@ class WeatherRepository(
             val remaining = cityDao.observeCities().first()
             remaining.firstOrNull()?.let { cityDao.selectCity(it.id) }
         }
+        cachedInmetAlerts = null
     }
 
     @SuppressLint("MissingPermission")
@@ -164,6 +421,7 @@ class WeatherRepository(
                 isSelected = true
             )
             val id = cityDao.insertCity(entity)
+            cachedInmetAlerts = null
             entity.copy(id = id)
         }
     }
@@ -199,7 +457,8 @@ class WeatherRepository(
         response: OpenMeteoForecastResponse,
         cityName: String,
         regionLabel: String,
-        updatedAtMillis: Long = System.currentTimeMillis()
+        updatedAtMillis: Long = System.currentTimeMillis(),
+        civilDefenseAlerts: List<WeatherAlert> = emptyList()
     ): WeatherSnapshot {
         val current = response.current
         val hourly = response.hourly
@@ -218,7 +477,8 @@ class WeatherRepository(
                 temperatureC = hourly?.temperature2m?.getOrNull(idx) ?: 0.0,
                 rainProbability = hourly?.precipitationProbability?.getOrNull(idx) ?: 0,
                 weatherCode = hourly?.weatherCode?.getOrNull(idx) ?: 0,
-                uvIndex = hourly?.uvIndex?.getOrNull(idx) ?: 0.0
+                uvIndex = hourly?.uvIndex?.getOrNull(idx) ?: 0.0,
+                windSpeedKmh = hourly?.windSpeed10m?.getOrNull(idx) ?: (current?.windSpeed10m ?: 0.0)
             )
         }
 
@@ -244,6 +504,17 @@ class WeatherRepository(
         val windSpeed = current?.windSpeed10m ?: 0.0
         val todayUvMax = dailyList.firstOrNull()?.uvIndexMax ?: currentUv
         val todayRainMax = dailyList.firstOrNull()?.rainProbabilityMax ?: currentRainProb
+        val fallbackStartedLabel = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")).format(Date(updatedAtMillis))
+
+        val localWeatherAlerts = WeatherMapper.buildAlerts(
+            currentCode = currentCode,
+            windKmh = windSpeed,
+            uvNow = currentUv,
+            uvMaxToday = todayUvMax,
+            rainProbMaxToday = todayRainMax,
+            startedLabel = fallbackStartedLabel
+        )
+        val combinedAlerts = (civilDefenseAlerts + localWeatherAlerts).distinctBy { it.title }
 
         return WeatherSnapshot(
             cityName = cityName,
@@ -264,13 +535,7 @@ class WeatherRepository(
             isDay = (current?.isDay ?: 1) == 1,
             hourly24 = hourlyList,
             daily7 = dailyList,
-            alerts = WeatherMapper.buildAlerts(
-                currentCode = currentCode,
-                windKmh = windSpeed,
-                uvNow = currentUv,
-                uvMaxToday = todayUvMax,
-                rainProbMaxToday = todayRainMax
-            ),
+            alerts = combinedAlerts,
             updatedAtMillis = updatedAtMillis
         )
     }

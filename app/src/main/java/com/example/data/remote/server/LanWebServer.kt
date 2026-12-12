@@ -9,18 +9,24 @@ import com.example.data.local.entity.CalendarEventEntity
 import com.example.data.local.prefs.ClockStyle
 import com.example.data.local.prefs.DashboardLayoutStyle
 import com.example.data.local.prefs.GadgetPosition
+import com.example.data.local.prefs.ImageFitMode
 import com.example.data.local.prefs.OrientationMode
 import com.example.data.local.prefs.PanelSettings
 import com.example.data.local.prefs.PanelSlideConfig
+import com.example.data.local.prefs.SatelliteMapStyle
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.local.prefs.SlideGadgetOption
 import com.example.data.local.prefs.SlideScreenType
+import com.example.data.local.prefs.SlideTransitionStyle
+import com.example.data.local.prefs.TextAnimStyle
 import com.example.data.local.prefs.ThemeMode
+import com.example.data.remote.weather.SatelliteSnapshot
 import com.example.data.remote.weather.WeatherMapper
 import com.example.data.remote.weather.WeatherSnapshot
 import com.example.data.repository.CalendarRepository
-import com.example.data.repository.SmartHomeRepository
+import com.example.data.repository.NewsRepository
 import com.example.data.repository.WeatherRepository
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +51,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -59,11 +66,11 @@ data class LanServerState(
     val phase: LanServerPhase = LanServerPhase.STARTING,
     val ipAddress: String = "",
     val port: Int = 8765,
-    val statusText: String = "Abrindo porta e criando rede local...",
+    val statusText: String = "Carregando página web e montando IP...",
     val requestsServed: Int = 0,
     val lastSyncFromPcMs: Long? = null,
     val lastSyncMessage: String? = null,
-    val webSessionConfirmed: Boolean = false,
+    val webSessionConfirmed: Boolean = true,
     val requestedSlideSlot: Int? = null,
     val slideFocusNonce: Long = 0L
 ) {
@@ -76,14 +83,17 @@ class LanWebServer(
     private val settingsDataStore: SettingsDataStore,
     private val weatherRepository: WeatherRepository,
     private val calendarRepository: CalendarRepository,
-    private val smartHomeRepository: SmartHomeRepository
+    private val newsRepository: NewsRepository
 ) {
     private val screenOptions = listOf(
         "dashboard" to "Painel Rotativo (Tela Cheia)",
-        "lan_server" to "Tela IP & Como Fazer"
+        "lan_server" to "Tela IP & Guia"
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ ->
+        // Never allow socket/request exceptions to terminate app process
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var networkWatchJob: Job? = null
@@ -92,36 +102,37 @@ class LanWebServer(
     private var latestWeatherProvider: () -> WeatherSnapshot? = { null }
 
     @Volatile
+    private var latestSatelliteProvider: () -> SatelliteSnapshot? = { null }
+
+    @Volatile
     private var weatherRefreshCallback: () -> Unit = {}
 
     @Volatile
-    private var alexaRefreshCallback: () -> Unit = {}
+    private var satelliteRefreshCallback: () -> Unit = {}
 
     @Volatile
-    private var alexaDevicesProvider: () -> List<com.example.data.remote.alexa.SmartHomeDevice> = { emptyList() }
+    private var newsRefreshCallback: () -> Unit = {}
 
     @Volatile
-    private var alexaToggleCallback: (com.example.data.remote.alexa.SmartHomeDevice) -> Unit = {}
+    private var sleepStateProvider: () -> Boolean = { false }
 
     private val _state = MutableStateFlow(LanServerState())
     val state: StateFlow<LanServerState> = _state.asStateFlow()
 
     fun attachHooks(
         snapshotProvider: () -> WeatherSnapshot?,
+        satelliteSnapshotProvider: () -> SatelliteSnapshot? = { null },
         onRefreshWeather: () -> Unit,
-        onRefreshAlexa: () -> Unit = {},
-        alexaDevicesListProvider: () -> List<com.example.data.remote.alexa.SmartHomeDevice> = { emptyList() },
-        onToggleAlexaDevice: (com.example.data.remote.alexa.SmartHomeDevice) -> Unit = {}
+        onRefreshSatellite: () -> Unit = {},
+        onRefreshNews: () -> Unit = {},
+        sleepStateProvider: () -> Boolean = { false }
     ) {
         latestWeatherProvider = snapshotProvider
+        latestSatelliteProvider = satelliteSnapshotProvider
         weatherRefreshCallback = onRefreshWeather
-        alexaRefreshCallback = onRefreshAlexa
-        alexaDevicesProvider = alexaDevicesListProvider
-        alexaToggleCallback = onToggleAlexaDevice
-    }
-
-    fun markSessionConfirmed() {
-        _state.value = _state.value.copy(webSessionConfirmed = true)
+        satelliteRefreshCallback = onRefreshSatellite
+        newsRefreshCallback = onRefreshNews
+        this.sleepStateProvider = sleepStateProvider
     }
 
     fun start(preferredPort: Int = 8765) {
@@ -133,14 +144,14 @@ class LanWebServer(
         _state.value = _state.value.copy(
             phase = LanServerPhase.STARTING,
             port = preferredPort,
-            statusText = "Abrindo porta $preferredPort e hospedando página Web LAN..."
+            statusText = "Carregando página web e abrindo porta $preferredPort..."
         )
 
         acceptJob?.cancel()
         networkWatchJob?.cancel()
 
-        acceptJob = scope.launch {
-            delay(450L)
+        acceptJob = scope.launch(exceptionHandler) {
+            delay(350L)
             var boundSocket: ServerSocket? = null
             var chosenPort = preferredPort
             for (candidate in preferredPort..(preferredPort + 10)) {
@@ -157,7 +168,7 @@ class LanWebServer(
                 _state.value = _state.value.copy(
                     phase = LanServerPhase.ERROR,
                     port = preferredPort,
-                    statusText = "Não foi possível abrir porta de servidor local ($preferredPort..${preferredPort + 10})."
+                    statusText = "Não foi possível abrir porta local ($preferredPort..${preferredPort + 10})."
                 )
                 return@launch
             }
@@ -168,17 +179,18 @@ class LanWebServer(
             while (isActive && !boundSocket.isClosed) {
                 try {
                     val client = boundSocket.accept()
-                    launch { handleClient(client) }
+                    launch(exceptionHandler) {
+                        runCatching { handleClient(client) }
+                    }
                 } catch (_: Exception) {
                     if (!isActive || boundSocket.isClosed) break
                 }
             }
         }
 
-        // Low-frequency fallback check (20s) to conserve battery; ConnectivityManager drives instant updates
-        networkWatchJob = scope.launch {
+        networkWatchJob = scope.launch(exceptionHandler) {
             while (isActive) {
-                delay(20_000L)
+                delay(60_000L)
                 val sock = serverSocket
                 if (sock != null && !sock.isClosed) {
                     updateStateWithDetectedIp(sock.localPort)
@@ -214,14 +226,14 @@ class LanWebServer(
                 phase = LanServerPhase.RUNNING,
                 ipAddress = ip,
                 port = port,
-                statusText = "Servidor LAN pronto · Abra http://$ip:$port no PC"
+                statusText = "Online · http://$ip:$port"
             )
         } else {
             prev.copy(
                 phase = LanServerPhase.NO_WIFI,
                 ipAddress = "",
                 port = port,
-                statusText = "Porta $port aberta · Conecte no Wi-Fi para ver o IP da rede local"
+                statusText = "Porta $port pronta · Conecte no Wi-Fi para ver o IP"
             )
         }
     }
@@ -286,44 +298,81 @@ class LanWebServer(
                     sendResponse(output, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
 
-                request.method == "POST" && path == "/api/confirm" -> {
-                    settingsDataStore.updateSettings { it.copy(webSetupConfirmedOnce = true) }
-                    _state.value = _state.value.copy(webSessionConfirmed = true)
-                    recordSync("Acesso confirmado pelo navegador do PC")
-                    val resp = JSONObject()
-                        .put("ok", true)
-                        .put("confirmed", true)
-                        .put("message", "Conexão confirmada! Painel liberado no celular.")
-                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
-                }
-
                 request.method == "POST" && path == "/api/apply" -> {
                     val resultJson = applySettingsFromWeb(request.body)
                     sendResponse(output, 200, "application/json; charset=utf-8", resultJson.toString().toByteArray(Charsets.UTF_8))
                 }
 
-                request.method == "POST" && path == "/api/screen" -> {
+                request.method == "POST" && path == "/api/sleep/toggle" -> {
                     val body = runCatching { JSONObject(request.body) }.getOrNull()
-                    val screen = body?.optString("screen").orEmpty()
-                    val match = screenOptions.find { it.first == screen }
-                    if (match != null) {
-                        settingsDataStore.updateSettings {
-                            it.copy(activeScreenRoute = match.first, webSetupConfirmedOnce = true)
+                    var nextState = false
+                    settingsDataStore.updateSettings { current ->
+                        nextState = if (body != null && body.has("active")) {
+                            body.optBoolean("active")
+                        } else {
+                            !current.sleepModeManualActive
                         }
-                        _state.value = _state.value.copy(webSessionConfirmed = true)
-                        recordSync("Tela alterada pelo PC: ${match.second}")
-                        val resp = JSONObject()
-                            .put("ok", true)
-                            .put("activeScreen", match.first)
-                            .put("message", "Tela alterada no celular: ${match.second}")
-                        sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
-                    } else {
-                        sendResponse(output, 404, "application/json; charset=utf-8", """{"ok":false,"error":"Tela inválida"}""".toByteArray(Charsets.UTF_8))
+                        current.copy(sleepModeManualActive = nextState)
                     }
+                    recordSync(if (nextState) "Modo Dormir ativado pela Web" else "Modo Dormir manual desativado")
+                    val resp = JSONObject()
+                        .put("ok", true)
+                        .put("sleepModeManualActive", nextState)
+                        .put("message", if (nextState) "Modo Dormir ativado! Tela escurecida." else "Modo Dormir manual desligado.")
+                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/touch-lock/toggle" -> {
+                    val body = runCatching { JSONObject(request.body) }.getOrNull()
+                    var nextLock = false
+                    settingsDataStore.updateSettings { current ->
+                        nextLock = if (body != null && body.has("enabled")) {
+                            body.optBoolean("enabled")
+                        } else {
+                            !current.touchLockEnabled
+                        }
+                        current.copy(touchLockEnabled = nextLock)
+                    }
+                    recordSync(if (nextLock) "Cadeado da barra ativado pela Web" else "Cadeado da barra desbloqueado pela Web")
+                    val resp = JSONObject()
+                        .put("ok", true)
+                        .put("touchLockEnabled", nextLock)
+                        .put("message", if (nextLock) "Toques bloqueados! Dê 5 toques na tela para abrir a barra." else "Barra desbloqueada!")
+                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
                 }
 
                 request.method == "POST" && path == "/api/media/upload" -> {
                     val resp = handleMediaUpload(request.body)
+                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/media/remove" -> {
+                    val body = runCatching { JSONObject(request.body) }.getOrNull()
+                    val slot = body?.optInt("slot", 2)?.coerceIn(1, PanelSettings.MAX_SLIDES) ?: 2
+                    val mediaUrl = body?.optString("mediaUrl").orEmpty()
+                    var updatedList: List<String> = emptyList()
+                    var stillReferenced = false
+                    settingsDataStore.updateSettings { current ->
+                        val nextSlides = current.slideConfigs.map { s ->
+                            if (s.slot == slot) {
+                                updatedList = s.mediaUrls.filterNot { it == mediaUrl }
+                                s.copy(mediaUrls = updatedList)
+                            } else s
+                        }
+                        stillReferenced = nextSlides.any { mediaUrl in it.mediaUrls }
+                        current.copy(slideConfigs = nextSlides)
+                    }
+                    if (!stillReferenced && mediaUrl.isNotBlank()) {
+                        val mediaDir = File(context.filesDir, "slide_media")
+                        val target = File(mediaUrl)
+                        if (target.parentFile?.canonicalPath == mediaDir.canonicalPath && target.exists()) {
+                            runCatching { target.delete() }
+                        }
+                    }
+                    recordSync("Imagem removida da Tela $slot")
+                    val resp = JSONObject()
+                        .put("ok", true)
+                        .put("mediaUrls", JSONArray(updatedList))
                     sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
                 }
 
@@ -345,7 +394,25 @@ class LanWebServer(
 
                 request.method == "POST" && path == "/api/weather/refresh" -> {
                     weatherRefreshCallback()
+                    satelliteRefreshCallback()
                     sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/satellite/refresh" -> {
+                    satelliteRefreshCallback()
+                    recordSync("Satélite Infravermelho atualizado")
+                    sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"Atualizando satélite infravermelho..."}""".toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/news/refresh" -> {
+                    val body = runCatching { JSONObject(request.body) }.getOrNull()
+                    if (body != null && body.has("regionQuery")) {
+                        val q = body.optString("regionQuery").trim()
+                        settingsDataStore.updateSettings { it.copy(newsRegionQuery = q) }
+                    }
+                    newsRefreshCallback()
+                    recordSync("Notícias locais atualizadas pelo navegador")
+                    sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"Buscando as 5 notícias mais recentes..."}""".toByteArray(Charsets.UTF_8))
                 }
 
                 request.method == "GET" && path == "/api/weather/search" -> {
@@ -376,9 +443,27 @@ class LanWebServer(
                             longitude = body.optDouble("longitude", -46.6333)
                         )
                         weatherRefreshCallback()
-                        recordSync("Cidade alterada pelo PC: ${body.optString("name")}")
+                        satelliteRefreshCallback()
+                        newsRefreshCallback()
+                        recordSync("Cidade alterada pelo navegador: ${body.optString("name")}")
                     }
                     sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/weather/coords" -> {
+                    val body = runCatching { JSONObject(request.body) }.getOrNull()
+                    val lat = body?.optDouble("latitude", Double.NaN) ?: Double.NaN
+                    val lon = body?.optDouble("longitude", Double.NaN) ?: Double.NaN
+                    if (!lat.isNaN() && !lon.isNaN()) {
+                        val label = body?.optString("name", "").orEmpty()
+                        weatherRepository.setCustomCoordinateLocation(label, lat, lon)
+                        weatherRefreshCallback()
+                        satelliteRefreshCallback()
+                        recordSync("Coordenadas exatas definidas ($lat, $lon)")
+                        sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"Localização exata aplicada ao clima e satélite!"}""".toByteArray(Charsets.UTF_8))
+                    } else {
+                        sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":false,"error":"Coordenadas inválidas"}""".toByteArray(Charsets.UTF_8))
+                    }
                 }
 
                 request.method == "POST" && path == "/api/weather/select" -> {
@@ -387,7 +472,9 @@ class LanWebServer(
                     if (cityId > 0) {
                         weatherRepository.selectCity(cityId)
                         weatherRefreshCallback()
-                        recordSync("Cidade favorita ativada pelo PC")
+                        satelliteRefreshCallback()
+                        newsRefreshCallback()
+                        recordSync("Cidade favorita ativada pela Web")
                     }
                     sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
                 }
@@ -399,6 +486,7 @@ class LanWebServer(
                     list.find { it.id == cityId }?.let { city ->
                         weatherRepository.deleteCity(city)
                         weatherRefreshCallback()
+                        satelliteRefreshCallback()
                         recordSync("Cidade removida pela Web")
                     }
                     sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
@@ -407,9 +495,13 @@ class LanWebServer(
                 request.method == "POST" && path == "/api/slide/focus" -> {
                     val body = runCatching { JSONObject(request.body) }.getOrNull()
                     val slot = body?.optInt("slot", 1)?.coerceIn(1, PanelSettings.MAX_SLIDES) ?: 1
-                    settingsDataStore.updateSettings { it.copy(activeScreenRoute = "dashboard", webSetupConfirmedOnce = true) }
+                    settingsDataStore.updateSettings { current ->
+                        val ensuredSlides = current.slideConfigs.map { s ->
+                            if (s.slot == slot && !s.enabled) s.copy(enabled = true) else s
+                        }
+                        current.copy(activeScreenRoute = "dashboard", slideConfigs = ensuredSlides)
+                    }
                     _state.value = _state.value.copy(
-                        webSessionConfirmed = true,
                         requestedSlideSlot = slot,
                         slideFocusNonce = System.currentTimeMillis()
                     )
@@ -436,7 +528,7 @@ class LanWebServer(
                                     colorHex = 0xFF38BDF8L
                                 )
                             )
-                            recordSync("Evento adicionado pelo PC: $title")
+                            recordSync("Evento adicionado pela Web: $title")
                         }
                     }
                     sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
@@ -447,56 +539,9 @@ class LanWebServer(
                     val list = calendarRepository.allEvents.first()
                     list.find { it.id == id }?.let { ev ->
                         calendarRepository.deleteEvent(ev)
-                        recordSync("Evento removido pelo PC")
+                        recordSync("Evento removido pela Web")
                     }
                     sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
-                }
-
-                request.method == "POST" && path == "/api/alexa" -> {
-                    val body = runCatching { JSONObject(request.body) }.getOrNull()
-                    val resp = JSONObject().put("ok", true)
-                    if (body != null) {
-                        val newToken = body.optString("alexaAccessToken", "").trim()
-                        val profile = if (newToken.isNotBlank()) {
-                            smartHomeRepository.fetchAmazonProfile(newToken).getOrNull()
-                        } else null
-
-                        settingsDataStore.updateSettings { current ->
-                            val newUrl = body.optString("alexaApiBaseUrl", current.alexaApiBaseUrl).trim()
-                            val newClientId = body.optString("alexaClientId", current.alexaClientId).trim()
-                            val activeToken = if (newToken.isNotBlank()) newToken else current.alexaAccessToken
-                            current.copy(
-                                alexaApiBaseUrl = newUrl,
-                                alexaClientId = newClientId,
-                                alexaAccessToken = activeToken,
-                                amazonAccountName = profile?.name?.takeIf { it.isNotBlank() } ?: current.amazonAccountName,
-                                amazonAccountEmail = profile?.email?.takeIf { it.isNotBlank() } ?: current.amazonAccountEmail,
-                                amazonUserId = profile?.userId?.takeIf { it.isNotBlank() } ?: current.amazonUserId,
-                                alexaUserLabel = profile?.name?.takeIf { it.isNotBlank() }
-                                    ?: if (activeToken.isNotBlank()) "Conta Amazon Vinculada" else current.alexaUserLabel
-                            )
-                        }
-                        if (profile != null) {
-                            resp.put("amazonName", profile.name)
-                            resp.put("amazonEmail", profile.email)
-                        }
-                        alexaRefreshCallback()
-                        recordSync("Conta Amazon / Alexa configurada pelo PC")
-                    }
-                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
-                }
-
-                request.method == "POST" && path == "/api/alexa/toggle" -> {
-                    val body = runCatching { JSONObject(request.body) }.getOrNull()
-                    val devId = body?.optString("id").orEmpty()
-                    val dev = alexaDevicesProvider().find { it.id == devId }
-                    if (dev != null) {
-                        alexaToggleCallback(dev)
-                        recordSync("Comando Alexa enviado: ${dev.name}")
-                        sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
-                    } else {
-                        sendResponse(output, 404, "application/json; charset=utf-8", """{"ok":false,"error":"Dispositivo não encontrado"}""".toByteArray(Charsets.UTF_8))
-                    }
                 }
 
                 else -> {
@@ -535,17 +580,22 @@ class LanWebServer(
             outFile.writeBytes(bytes)
 
             val savedPath = outFile.absolutePath
+            var updatedUrls: List<String> = emptyList()
             settingsDataStore.updateSettings { current ->
                 val nextSlides = current.slideConfigs.map { s ->
-                    if (s.slot == slot) s.copy(mediaUrl = savedPath) else s
+                    if (s.slot == slot) {
+                        updatedUrls = (s.mediaUrls + savedPath).distinct().take(12)
+                        s.copy(mediaUrls = updatedUrls)
+                    } else s
                 }
                 current.copy(slideConfigs = nextSlides)
             }
-            recordSync("Foto/GIF enviada pelo PC para Tela $slot")
+            recordSync("Foto/GIF adicionada na Tela $slot")
             JSONObject()
                 .put("ok", true)
                 .put("mediaUrl", savedPath)
-                .put("message", "Mídia salva no celular para Tela $slot!")
+                .put("mediaUrls", JSONArray(updatedUrls))
+                .put("message", "Mídia adicionada à Tela $slot (${updatedUrls.size} no total)!")
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("error", e.localizedMessage ?: "Falha no envio da mídia")
         }
@@ -555,28 +605,21 @@ class LanWebServer(
         val settings = settingsDataStore.settingsFlow.first()
         val cities = weatherRepository.favoriteCities.first()
         val events = calendarRepository.allEvents.first()
+        val news = newsRepository.getTop5Once()
         val weather = latestWeatherProvider() ?: weatherRepository.getCachedSnapshot()
+        val satellite = latestSatelliteProvider()
+
+        val nowMs = System.currentTimeMillis()
+        val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val nowHour24 = nowCal.get(Calendar.HOUR_OF_DAY)
+        val use24h = settings.use24HourFormat
 
         val root = JSONObject()
-        root.put("appVersion", "Beta 0.0.02")
-        root.put("releaseNote", "App passa para a versão Beta 0.0.02 · Configuração exclusiva pela Web e transição suave entre telas")
+        root.put("appVersion", "Beta 1.3.5")
         root.put("serverUrl", _state.value.webUrl)
-        root.put("webSessionConfirmed", _state.value.webSessionConfirmed)
         root.put("activeScreen", settings.activeScreenRoute)
-
-        val alexaArr = JSONArray()
-        alexaDevicesProvider().forEach { d ->
-            alexaArr.put(
-                JSONObject()
-                    .put("id", d.id)
-                    .put("name", d.name)
-                    .put("room", d.room)
-                    .put("isOn", d.isOn)
-                    .put("isOnline", d.isOnline)
-                    .put("supportsPowerControl", d.supportsPowerControl)
-            )
-        }
-        root.put("alexaDevices", alexaArr)
+        root.put("sleepModeActiveNow", sleepStateProvider())
+        root.put("windyStatus", weatherRepository.lastWindyStatusMessage ?: "")
 
         root.put(
             "screenOptions",
@@ -590,23 +633,50 @@ class LanWebServer(
         root.put(
             "clock",
             JSONObject()
-                .put("timeHm", DateTimeUtils.formatClockHm())
-                .put("seconds", DateTimeUtils.formatClockSeconds())
-                .put("fullDate", DateTimeUtils.formatFullDate())
+                .put("timeHm", DateTimeUtils.formatClockHm(nowMs, use24h))
+                .put("seconds", DateTimeUtils.formatClockSeconds(nowMs))
+                .put("periodLabel", if (use24h) "" else DateTimeUtils.formatPeriodPtBr(nowHour24))
+                .put("fullDate", DateTimeUtils.formatFullDate(nowMs))
         )
 
         if (weather != null) {
-            val timeFmt = SimpleDateFormat("HH:mm:ss", Locale("pt", "BR"))
+            val primaryAlert = weather.alerts.firstOrNull { it.isCivilDefense || it.severity != com.example.data.remote.weather.AlertSeverity.INFO }
             root.put(
                 "weather",
                 JSONObject()
                     .put("cityName", weather.cityName)
+                    .put("latitude", weather.latitude)
+                    .put("longitude", weather.longitude)
                     .put("currentTempC", weather.currentTempC)
                     .put("feelsLikeC", weather.feelsLikeC)
                     .put("humidityPercent", weather.humidityPercent)
                     .put("windSpeedKmh", weather.windSpeedKmh)
-                    .put("condition", WeatherMapper.describeWmoCode(weather.weatherCode))
-                    .put("updatedAtLabel", timeFmt.format(Date(weather.updatedAtMillis)))
+                    .put("weatherCode", weather.weatherCode)
+                    .put("isDay", weather.isDay)
+                    .put("condition", WeatherMapper.describeDetailedStatus(weather))
+                    .put("dataSourceLabel", weather.dataSourceLabel)
+                    .put("alertCount", weather.alerts.size)
+                    .put("civilDefenseAlertTitle", primaryAlert?.title.orEmpty())
+                    .put("civilDefenseStartedLabel", primaryAlert?.startedLabel.orEmpty())
+                    .put("updatedAtLabel", DateTimeUtils.formatClockWithPeriod(weather.updatedAtMillis, use24h, showSeconds = true))
+            )
+        }
+
+        if (satellite != null) {
+            root.put(
+                "satellite",
+                JSONObject()
+                    .put("cityName", satellite.cityName)
+                    .put("latitude", satellite.latitude)
+                    .put("longitude", satellite.longitude)
+                    .put("frameCount", satellite.frames.size)
+                    .put("zoom", satellite.zoom)
+                    .put("overlay", satellite.overlay)
+                    .put("productId", satellite.productId)
+                    .put("windyModel", satellite.windyModel)
+                    .put("windyApiConnected", satellite.windyApiConnected)
+                    .put("currentCloudCoverPercent", satellite.currentCloudCoverPercent ?: JSONObject.NULL)
+                    .put("updatedAtLabel", DateTimeUtils.formatClockWithPeriod(satellite.fetchedAtMillis, use24h, showSeconds = true))
             )
         }
 
@@ -622,6 +692,13 @@ class LanWebServer(
                     .put("gadgetIds", JSONArray(s.gadgetIds))
                     .put("gadgetPosition", s.gadgetPosition.id)
                     .put("mediaUrl", s.mediaUrl)
+                    .put("mediaUrls", JSONArray(s.mediaUrls))
+                    .put("imageFitMode", s.imageFitMode.id)
+                    .put("weatherAnimated", s.weatherAnimated)
+                    .put("transitionStyle", s.transitionStyle.id)
+                    .put("reminderText", s.reminderText)
+                    .put("reminderAnimStyle", s.reminderAnimStyle.id)
+                    .put("hideCardBackdrop", s.hideCardBackdrop)
             )
         }
 
@@ -632,71 +709,45 @@ class LanWebServer(
                 .put("dashboardLayout", settings.dashboardLayout.id)
                 .put("themeMode", settings.themeMode.id)
                 .put("accentPaletteId", settings.accentPaletteId)
+                .put("dynamicBgColors", JSONArray(settings.dynamicBgColors))
+                .put("dynamicBgSpeed", settings.dynamicBgSpeed)
                 .put("orientationMode", settings.orientationMode.id)
                 .put("brightnessLevel", settings.brightnessLevel.toDouble())
                 .put("refreshIntervalMinutes", settings.refreshIntervalMinutes)
                 .put("showSecondsInClock", settings.showSecondsInClock)
                 .put("keepScreenOn", settings.keepScreenOn)
                 .put("hideSystemBars", settings.hideSystemBars)
+                .put("hideAllCardBackdrops", settings.hideAllCardBackdrops)
                 .put("autoNightMode", settings.autoNightMode)
-                .put("burnInProtection", settings.burnInProtection)
+                .put("nightStartTime", settings.nightStartTime)
+                .put("nightEndTime", settings.nightEndTime)
+                .put("use24HourFormat", settings.use24HourFormat)
                 .put("slideshowAutoRotate", settings.slideshowAutoRotate)
-                .put("alexaApiBaseUrl", settings.alexaApiBaseUrl)
-                .put("alexaClientId", settings.alexaClientId)
-                .put("hasAlexaToken", settings.alexaAccessToken.isNotBlank())
-                .put("amazonAccountName", settings.amazonAccountName)
-                .put("amazonAccountEmail", settings.amazonAccountEmail)
+                .put("touchLockEnabled", settings.touchLockEnabled)
+                .put("sleepModeManualActive", settings.sleepModeManualActive)
+                .put("sleepScheduleEnabled", settings.sleepScheduleEnabled)
+                .put("sleepStartTime", settings.sleepStartTime)
+                .put("sleepEndTime", settings.sleepEndTime)
+                .put("sleepBrightness", settings.sleepBrightness.toDouble())
+                .put("newsRegionQuery", settings.newsRegionQuery)
+                .put("windyApiKey", settings.windyApiKey)
+                .put("windyModel", settings.windyModel)
+                .put("satelliteShowRadarOverlay", settings.satelliteShowRadarOverlay)
+                .put("satelliteZoomLevel", settings.satelliteZoomLevel)
+                .put("satelliteMapStyle", settings.satelliteMapStyle)
                 .put("slideConfigs", slidesArr)
         )
 
-        root.put(
-            "layoutOptions",
-            JSONArray().apply {
-                DashboardLayoutStyle.entries.forEach {
-                    put(JSONObject().put("id", it.id).put("label", it.label))
-                }
-            }
-        )
-        root.put(
-            "slideScreenTypes",
-            JSONArray().apply {
-                SlideScreenType.entries.forEach {
-                    put(JSONObject().put("id", it.id).put("label", it.label))
-                }
-            }
-        )
-        root.put(
-            "clockStyles",
-            JSONArray().apply {
-                ClockStyle.entries.forEach {
-                    put(JSONObject().put("id", it.id).put("label", it.label))
-                }
-            }
-        )
-        root.put(
-            "gadgetPositions",
-            JSONArray().apply {
-                GadgetPosition.entries.forEach {
-                    put(JSONObject().put("id", it.id).put("label", it.label))
-                }
-            }
-        )
-        root.put(
-            "gadgetOptions",
-            JSONArray().apply {
-                SlideGadgetOption.entries.forEach {
-                    put(JSONObject().put("id", it.id).put("label", it.label))
-                }
-            }
-        )
-        root.put(
-            "orientationOptions",
-            JSONArray().apply {
-                OrientationMode.entries.forEach {
-                    put(JSONObject().put("id", it.id).put("label", it.label))
-                }
-            }
-        )
+        root.put("layoutOptions", JSONArray().apply { DashboardLayoutStyle.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label).put("subtitle", it.subtitle)) } })
+        root.put("slideScreenTypes", JSONArray().apply { SlideScreenType.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("clockStyles", JSONArray().apply { ClockStyle.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("transitionStyles", JSONArray().apply { SlideTransitionStyle.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("imageFitModes", JSONArray().apply { ImageFitMode.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("textAnimStyles", JSONArray().apply { TextAnimStyle.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("gadgetPositions", JSONArray().apply { GadgetPosition.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("gadgetOptions", JSONArray().apply { SlideGadgetOption.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("satelliteMapStyles", JSONArray().apply { SatelliteMapStyle.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("orientationOptions", JSONArray().apply { OrientationMode.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
 
         root.put(
             "cities",
@@ -706,7 +757,26 @@ class LanWebServer(
                         JSONObject()
                             .put("id", c.id)
                             .put("name", c.name)
+                            .put("latitude", c.latitude)
+                            .put("longitude", c.longitude)
                             .put("isSelected", c.isSelected)
+                    )
+                }
+            }
+        )
+
+        root.put(
+            "newsArticles",
+            JSONArray().apply {
+                news.forEach { art ->
+                    put(
+                        JSONObject()
+                            .put("id", art.id)
+                            .put("title", art.title)
+                            .put("description", art.description)
+                            .put("imageUrl", art.imageUrl)
+                            .put("source", art.source)
+                            .put("pubDate", art.pubDate)
                     )
                 }
             }
@@ -722,6 +792,7 @@ class LanWebServer(
                             .put("title", ev.title)
                             .put("dateLabel", DateTimeUtils.formatShortDate(ev.dateMillis))
                             .put("startTime", ev.startTime)
+                            .put("displayTime", DateTimeUtils.formatHmString(ev.startTime, use24h, includePeriod = true))
                     )
                 }
             }
@@ -748,6 +819,20 @@ class LanWebServer(
                             }
                         }
                     }
+
+                    val mediaList = mutableListOf<String>()
+                    val mArr = obj.optJSONArray("mediaUrls")
+                    if (mArr != null) {
+                        for (m in 0 until mArr.length()) {
+                            val url = mArr.optString(m).trim()
+                            if (url.isNotBlank() && url !in mediaList) mediaList.add(url)
+                        }
+                    }
+                    val singleMedia = obj.optString("mediaUrl", "").trim()
+                    if (singleMedia.isNotBlank() && singleMedia !in mediaList) {
+                        mediaList.add(0, singleMedia)
+                    }
+
                     parsedSlides.add(
                         PanelSlideConfig(
                             slot = obj.optInt("slot", i + 1).coerceIn(1, PanelSettings.MAX_SLIDES),
@@ -760,12 +845,34 @@ class LanWebServer(
                             gadgetIds = gadgets,
                             gadgetPosition = GadgetPosition.entries.find { it.id == obj.optString("gadgetPosition") }
                                 ?: GadgetPosition.RIGHT,
-                            mediaUrl = obj.optString("mediaUrl", "")
+                            mediaUrls = mediaList,
+                            imageFitMode = ImageFitMode.entries.find { it.id == obj.optString("imageFitMode") }
+                                ?: ImageFitMode.FIT,
+                            weatherAnimated = obj.optBoolean("weatherAnimated", true),
+                            transitionStyle = SlideTransitionStyle.entries.find { it.id == obj.optString("transitionStyle") }
+                                ?: SlideTransitionStyle.SMOOTH_SLIDE,
+                            reminderText = obj.optString("reminderText", "Tenha um ótimo dia!\nMantenha o foco no que importa."),
+                            reminderAnimStyle = TextAnimStyle.entries.find { it.id == obj.optString("reminderAnimStyle") }
+                                ?: TextAnimStyle.APPLE_WORDS,
+                            hideCardBackdrop = obj.optBoolean("hideCardBackdrop", false)
                         )
                     )
                 }
             }
 
+            val parsedDynColors = mutableListOf<String>()
+            val cArr = json.optJSONArray("dynamicBgColors")
+            if (cArr != null) {
+                for (c in 0 until cArr.length()) {
+                    val col = cArr.optString(c).trim()
+                    if (col.isNotBlank()) parsedDynColors.add(col)
+                }
+            }
+
+            var newsRegionChanged = false
+            var windyChanged = false
+            var satelliteChanged = false
+            var savedUse24h = true
             settingsDataStore.updateSettings { current ->
                 val layout = DashboardLayoutStyle.entries.find { it.id == json.optString("dashboardLayout") }
                     ?: current.dashboardLayout
@@ -774,32 +881,77 @@ class LanWebServer(
                 val reqScreen = json.optString("activeScreen", current.activeScreenRoute)
                 val nextScreen = if (screenOptions.any { it.first == reqScreen }) reqScreen else current.activeScreenRoute
                 val derivedTheme = if (layout == DashboardLayoutStyle.CLARA) ThemeMode.LIGHT else ThemeMode.DARK
+                val nextRegion = json.optString("newsRegionQuery", current.newsRegionQuery).trim()
+                newsRegionChanged = !nextRegion.equals(current.newsRegionQuery.trim(), ignoreCase = true)
+                savedUse24h = json.optBoolean("use24HourFormat", current.use24HourFormat)
+
+                val nextWindyKey = json.optString("windyApiKey", current.windyApiKey).trim()
+                val nextWindyModel = json.optString("windyModel", current.windyModel).trim().ifBlank { "gfs" }
+                windyChanged = nextWindyKey != current.windyApiKey || nextWindyModel != current.windyModel
+
+                val nextSatRadar = json.optBoolean("satelliteShowRadarOverlay", current.satelliteShowRadarOverlay)
+                val nextSatZoom = json.optInt("satelliteZoomLevel", current.satelliteZoomLevel).coerceIn(4, 13)
+                val rawSatStyle = json.optString("satelliteMapStyle", current.satelliteMapStyle)
+                val nextSatStyle = com.example.data.remote.weather.SatelliteTileMath.normalizeOverlay(rawSatStyle)
+                satelliteChanged = nextSatZoom != current.satelliteZoomLevel ||
+                    nextSatStyle != current.satelliteMapStyle ||
+                    windyChanged
+
+                val nextSleepEnabled = json.optBoolean("sleepScheduleEnabled", current.sleepScheduleEnabled)
+                val nextSleepStart = json.optString("sleepStartTime", current.sleepStartTime)
+                val nextSleepEnd = json.optString("sleepEndTime", current.sleepEndTime)
 
                 current.copy(
                     activeScreenRoute = nextScreen,
                     dashboardLayout = layout,
                     themeMode = derivedTheme,
                     accentPaletteId = json.optString("accentPaletteId", current.accentPaletteId),
+                    dynamicBgColors = if (parsedDynColors.size >= 2) parsedDynColors else current.dynamicBgColors,
+                    dynamicBgSpeed = json.optString("dynamicBgSpeed", current.dynamicBgSpeed),
                     orientationMode = orientation,
                     brightnessLevel = json.optDouble("brightnessLevel", current.brightnessLevel.toDouble()).toFloat(),
                     refreshIntervalMinutes = json.optInt("refreshIntervalMinutes", current.refreshIntervalMinutes).coerceIn(1, 60),
                     showSecondsInClock = json.optBoolean("showSecondsInClock", current.showSecondsInClock),
                     keepScreenOn = json.optBoolean("keepScreenOn", current.keepScreenOn),
                     hideSystemBars = json.optBoolean("hideSystemBars", current.hideSystemBars),
-                    autoNightMode = json.optBoolean("autoNightMode", current.autoNightMode),
-                    burnInProtection = json.optBoolean("burnInProtection", current.burnInProtection),
+                    hideAllCardBackdrops = json.optBoolean("hideAllCardBackdrops", current.hideAllCardBackdrops),
+                    autoNightMode = json.optBoolean("autoNightMode", nextSleepEnabled),
+                    nightStartTime = json.optString("nightStartTime", nextSleepStart),
+                    nightEndTime = json.optString("nightEndTime", nextSleepEnd),
+                    use24HourFormat = savedUse24h,
+                    burnInProtection = false,
                     slideshowAutoRotate = json.optBoolean("slideshowAutoRotate", current.slideshowAutoRotate),
-                    webSetupConfirmedOnce = true,
+                    touchLockEnabled = json.optBoolean("touchLockEnabled", current.touchLockEnabled),
+                    sleepModeManualActive = json.optBoolean("sleepModeManualActive", current.sleepModeManualActive),
+                    sleepScheduleEnabled = nextSleepEnabled,
+                    sleepStartTime = nextSleepStart,
+                    sleepEndTime = nextSleepEnd,
+                    sleepBrightness = json.optDouble("sleepBrightness", current.sleepBrightness.toDouble()).toFloat().coerceIn(0.01f, 0.35f),
+                    newsRegionQuery = nextRegion,
+                    windyApiKey = nextWindyKey,
+                    windyModel = nextWindyModel,
+                    satelliteShowRadarOverlay = nextSatRadar,
+                    satelliteZoomLevel = nextSatZoom,
+                    satelliteMapStyle = nextSatStyle,
                     slideConfigs = if (parsedSlides.isNotEmpty()) parsedSlides else current.slideConfigs
                 )
             }
 
-            _state.value = _state.value.copy(webSessionConfirmed = true)
-            val timeLabel = SimpleDateFormat("HH:mm:ss", Locale("pt", "BR")).format(Date())
+            if (newsRegionChanged) {
+                newsRefreshCallback()
+            }
+            if (windyChanged) {
+                weatherRefreshCallback()
+            }
+            if (satelliteChanged) {
+                satelliteRefreshCallback()
+            }
+
+            val timeLabel = DateTimeUtils.formatClockWithPeriod(System.currentTimeMillis(), savedUse24h, showSeconds = true)
             recordSync("Configurações salvas no celular às $timeLabel")
             JSONObject()
                 .put("ok", true)
-                .put("message", "Dados enviados e salvos no celular às $timeLabel!")
+                .put("message", "Dados salvos no celular às $timeLabel!")
         } catch (e: Exception) {
             JSONObject()
                 .put("ok", false)
@@ -868,7 +1020,6 @@ class LanWebServer(
             }
         }
 
-        // Allow up to 10 MB for Photo/GIF base64 upload from PC
         val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 10 * 1024 * 1024) ?: 0
         val bodyStr = if (contentLength > 0) {
             val buf = ByteArray(contentLength)

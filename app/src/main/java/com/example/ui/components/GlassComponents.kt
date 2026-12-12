@@ -24,23 +24,30 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalSmartDeckColors
+import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.viewmodel.ClockUiState
+
+val LocalHideContentBackdrop = staticCompositionLocalOf { false }
 
 @Composable
 fun SmartGlassCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     accentBorder: Color? = null,
+    allowBackdropOverride: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val extra = LocalSmartDeckColors.current
+    val hideBackdrop = allowBackdropOverride && LocalHideContentBackdrop.current
     val baseModifier = if (onClick != null) {
         modifier.clickable(onClick = onClick)
     } else {
@@ -50,13 +57,13 @@ fun SmartGlassCard(
     Surface(
         modifier = baseModifier,
         shape = MaterialTheme.shapes.medium,
-        color = extra.glassSurface,
+        color = if (hideBackdrop) Color.Transparent else extra.glassSurface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
+        border = if (hideBackdrop) null else BorderStroke(
             width = 1.dp,
             color = accentBorder ?: extra.glassBorder
         ),
-        tonalElevation = 2.dp
+        tonalElevation = if (hideBackdrop) 0.dp else 2.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -80,19 +87,19 @@ fun ModuleCardHeader(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                 contentColor = MaterialTheme.colorScheme.primary
             ) {
-                Box(modifier = Modifier.padding(7.dp)) {
+                Box(modifier = Modifier.padding(8.dp)) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -114,9 +121,9 @@ fun ModuleCardHeader(
             ) {
                 Text(
                     text = actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
             }
         }
@@ -151,7 +158,8 @@ fun PersistentClockStrip(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 if (onBackHome != null) {
                     IconButton(
@@ -165,16 +173,26 @@ fun PersistentClockStrip(
                         )
                     }
                 }
+                val timeDisplay = buildString {
+                    append("${clock.timeHm}:${clock.seconds}")
+                    if (!clock.use24HourFormat && clock.periodLabel.isNotBlank()) {
+                        append(" ${clock.periodLabel}")
+                    }
+                }
                 Text(
-                    text = "${clock.timeHm}:${clock.seconds}",
+                    text = timeDisplay,
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = com.example.ui.theme.JetBrainsMonoFamily
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
                     ),
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     text = clock.fullDate,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -188,8 +206,10 @@ fun PersistentClockStrip(
                 if (tempLabel != null) {
                     Text(
                         text = "$cityLabel · $tempLabel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (isNightMode) {
@@ -197,7 +217,7 @@ fun PersistentClockStrip(
                         imageVector = Icons.Rounded.Brightness2,
                         contentDescription = "Modo noturno ativo",
                         tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 if (isPanelLocked) {
@@ -205,14 +225,14 @@ fun PersistentClockStrip(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = "Modo painel permanente",
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
-                IconButton(onClick = onRefreshClick, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onRefreshClick, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Atualizar dados",
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -230,32 +250,38 @@ fun MetricChip(
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = value,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

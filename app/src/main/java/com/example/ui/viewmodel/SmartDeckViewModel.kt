@@ -14,39 +14,35 @@ import com.example.core.DateTimeUtils
 import com.example.core.SimpleDateKey
 import com.example.data.local.entity.CalendarEventEntity
 import com.example.data.local.entity.FavoriteCityEntity
+import com.example.data.local.entity.NewsArticleEntity
 import com.example.data.local.prefs.DashboardLayoutStyle
-import com.example.data.local.prefs.DashboardModuleConfig
-import com.example.data.local.prefs.DashboardModuleId
-import com.example.data.local.prefs.ModuleSize
 import com.example.data.local.prefs.OrientationMode
 import com.example.data.local.prefs.PanelSettings
 import com.example.data.local.prefs.ThemeMode
-import com.example.data.remote.alexa.SmartHomeDevice
-import com.example.data.remote.server.LanServerPhase
 import com.example.data.remote.server.LanServerState
 import com.example.data.remote.weather.GeocodingResultDto
+import com.example.data.remote.weather.SatelliteSnapshot
 import com.example.data.remote.weather.WeatherSnapshot
-import com.example.data.repository.AlexaConnectionState
-import com.example.data.repository.AmazonAccountProfile
+import com.example.ui.theme.isDynamicPaletteBright
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
-import kotlin.math.cos
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 enum class AppStartupPhase {
     SPLASH_BOOT,
     NO_INTERNET,
-    WAITING_PC_CONFIRM,
     READY
 }
 
@@ -56,11 +52,20 @@ sealed interface WeatherUiState {
     data class Error(val message: String, val cached: WeatherSnapshot? = null) : WeatherUiState
 }
 
+sealed interface SatelliteUiState {
+    data object Loading : SatelliteUiState
+    data class Success(val snapshot: SatelliteSnapshot, val isRefreshing: Boolean = false) : SatelliteUiState
+    data class Error(val message: String, val cached: SatelliteSnapshot? = null) : SatelliteUiState
+}
+
 data class ClockUiState(
     val timeHm: String = DateTimeUtils.formatClockHm(),
     val seconds: String = DateTimeUtils.formatClockSeconds(),
     val fullDate: String = DateTimeUtils.formatFullDate(),
     val currentHour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+    val currentMinute: Int = Calendar.getInstance().get(Calendar.MINUTE),
+    val use24HourFormat: Boolean = true,
+    val periodLabel: String = "",
     val burnInOffsetX: Int = 0,
     val burnInOffsetY: Int = 0
 )
@@ -71,9 +76,18 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
 
     private val settingsDataStore = container.settingsDataStore
     private val weatherRepo = container.weatherRepository
+    private val satelliteRepo = container.satelliteRepository
     private val calendarRepo = container.calendarRepository
-    private val smartHomeRepo = container.smartHomeRepository
+    private val newsRepo = container.newsRepository
     private val lanWebServer = container.lanWebServer
+
+    private val _isForeground = MutableStateFlow(true)
+    private var lastWeatherSuccessMs = 0L
+    private var lastSatelliteSuccessMs = 0L
+
+    private val safeHandler = CoroutineExceptionHandler { _, _ ->
+        // Prevent uncaught coroutine exceptions from closing the app
+    }
 
     val lanServerState: StateFlow<LanServerState> = lanWebServer.state
 
@@ -90,14 +104,12 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
 
     val startupPhase: StateFlow<AppStartupPhase> = combine(
         _splashFinished,
-        _hasInternet,
-        lanServerState
-    ) { splashDone, internetOk, lanState ->
+        _hasInternet
+    ) { splashDone, internetOk ->
         when {
             !splashDone -> AppStartupPhase.SPLASH_BOOT
             !internetOk -> AppStartupPhase.NO_INTERNET
-            lanState.webSessionConfirmed -> AppStartupPhase.READY
-            else -> AppStartupPhase.WAITING_PC_CONFIRM
+            else -> AppStartupPhase.READY
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, AppStartupPhase.SPLASH_BOOT)
 
@@ -107,8 +119,17 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     private val _weatherState = MutableStateFlow<WeatherUiState>(WeatherUiState.Loading)
     val weatherState: StateFlow<WeatherUiState> = _weatherState.asStateFlow()
 
+    private val _satelliteState = MutableStateFlow<SatelliteUiState>(SatelliteUiState.Loading)
+    val satelliteState: StateFlow<SatelliteUiState> = _satelliteState.asStateFlow()
+
     val favoriteCities: StateFlow<List<FavoriteCityEntity>> = weatherRepo.favoriteCities
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val newsArticles: StateFlow<List<NewsArticleEntity>> = newsRepo.cachedNews
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _newsRotationIndex = MutableStateFlow(0)
+    val newsRotationIndex: StateFlow<Int> = _newsRotationIndex.asStateFlow()
 
     private val _citySearchResults = MutableStateFlow<List<GeocodingResultDto>>(emptyList())
     val citySearchResults: StateFlow<List<GeocodingResultDto>> = _citySearchResults.asStateFlow()
@@ -131,29 +152,48 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     private val _calendarSyncMessage = MutableStateFlow<String?>(null)
     val calendarSyncMessage: StateFlow<String?> = _calendarSyncMessage.asStateFlow()
 
-    private val _alexaState = MutableStateFlow<AlexaConnectionState>(AlexaConnectionState.Disconnected)
-    val alexaState: StateFlow<AlexaConnectionState> = _alexaState.asStateFlow()
+    val isSleepModeCurrentlyActive: StateFlow<Boolean> = combine(settings, _clockState) { cfg, clock ->
+        if (cfg.sleepModeManualActive) {
+            true
+        } else if (cfg.sleepScheduleEnabled) {
+            isTimeInRangeHm(clock.currentHour, clock.currentMinute, cfg.sleepStartTime, cfg.sleepEndTime)
+        } else {
+            false
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val isNightModeCurrentlyActive: StateFlow<Boolean> = combine(settings, _clockState) { cfg, clock ->
+    val isNightModeCurrentlyActive: StateFlow<Boolean> = combine(
+        settings,
+        _clockState,
+        isSleepModeCurrentlyActive
+    ) { cfg, clock, sleepActive ->
+        if (sleepActive) return@combine true
         val autoNight = cfg.autoNightMode &&
-            DateTimeUtils.isHourInNightRange(clock.currentHour, cfg.nightStartHour, cfg.nightEndHour)
+            isTimeInRangeHm(clock.currentHour, clock.currentMinute, cfg.nightStartTime, cfg.nightEndTime)
         when (cfg.dashboardLayout) {
             DashboardLayoutStyle.CLARA -> false
             else -> autoNight
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val useDarkTheme: StateFlow<Boolean> = combine(settings, _clockState) { cfg, clock ->
+    val useDarkTheme: StateFlow<Boolean> = combine(
+        settings,
+        _clockState,
+        isSleepModeCurrentlyActive
+    ) { cfg, clock, sleepActive ->
+        if (sleepActive) return@combine true
         when (cfg.dashboardLayout) {
             DashboardLayoutStyle.CLARA -> false
             DashboardLayoutStyle.ESCURA, DashboardLayoutStyle.MODERNA -> true
+            DashboardLayoutStyle.CORES_DINAMICAS -> !isDynamicPaletteBright(cfg.dynamicBgColors)
             DashboardLayoutStyle.MODIFICADA -> when (cfg.themeMode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
-                ThemeMode.AUTO -> DateTimeUtils.isHourInNightRange(
+                ThemeMode.AUTO -> isTimeInRangeHm(
                     clock.currentHour,
-                    cfg.nightStartHour,
-                    cfg.nightEndHour
+                    clock.currentMinute,
+                    cfg.nightStartTime,
+                    cfg.nightEndTime
                 )
             }
         }
@@ -163,15 +203,33 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         initializeLanWebServer()
         registerNetworkMonitor()
         runOpeningSplashSequence()
-        startClockAndBurnInLoop()
-        initializeWeather()
+        startClockLoop()
+        initializeWeatherAndNews()
+        observeNewsRegionChanges()
+        observeSatellitePreferenceChanges()
+        startNewsRotationLoop()
+        startWeatherRefreshLoop()
+        startSatelliteRefreshLoop()
         startAutoRefreshLoop()
-        refreshAlexaIfConfigured()
+    }
+
+    fun setForegroundActive(active: Boolean) {
+        val wasForeground = _isForeground.value
+        _isForeground.value = active
+        if (active && !wasForeground && _hasInternet.value) {
+            val now = System.currentTimeMillis()
+            if (now - lastWeatherSuccessMs > WEATHER_REFRESH_INTERVAL_MS) {
+                refreshWeather()
+            }
+            if (now - lastSatelliteSuccessMs > SATELLITE_REFRESH_INTERVAL_MS) {
+                refreshSatellite(force = false)
+            }
+        }
     }
 
     private fun runOpeningSplashSequence() {
-        viewModelScope.launch {
-            delay(2300L)
+        viewModelScope.launch(safeHandler) {
+            delay(2500L)
             _hasInternet.value = checkInternetNow()
             lanWebServer.refreshNetworkAddress()
             _splashFinished.value = true
@@ -183,13 +241,8 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         lanWebServer.refreshNetworkAddress()
         if (_hasInternet.value) {
             refreshWeather()
-            refreshAlexaIfConfigured()
-        }
-    }
-
-    fun enterSavedPanelIfAlreadyConfigured() {
-        if (settings.value.webSetupConfirmedOnce) {
-            lanWebServer.markSessionConfirmed()
+            refreshSatellite(force = true)
+            refreshNewsIfDue(force = false)
         }
     }
 
@@ -212,14 +265,16 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
                 (_weatherState.value as? WeatherUiState.Success)?.snapshot
                     ?: (_weatherState.value as? WeatherUiState.Error)?.cached
             },
-            onRefreshWeather = { refreshWeather() },
-            onRefreshAlexa = { refreshAlexaIfConfigured() },
-            alexaDevicesListProvider = {
-                (_alexaState.value as? AlexaConnectionState.Connected)?.devices.orEmpty()
+            satelliteSnapshotProvider = {
+                (_satelliteState.value as? SatelliteUiState.Success)?.snapshot
+                    ?: (_satelliteState.value as? SatelliteUiState.Error)?.cached
             },
-            onToggleAlexaDevice = { device -> toggleSmartDevicePower(device) }
+            onRefreshWeather = { refreshWeather() },
+            onRefreshSatellite = { refreshSatellite(force = true) },
+            onRefreshNews = { refreshNewsIfDue(force = true) },
+            sleepStateProvider = { isSleepModeCurrentlyActive.value }
         )
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val port = settingsDataStore.settingsFlow.first().lanServerPort
             lanWebServer.start(port)
         }
@@ -235,6 +290,8 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
                     _hasInternet.value = true
                     lanWebServer.refreshNetworkAddress()
                     refreshWeather()
+                    refreshSatellite(force = false)
+                    refreshNewsIfDue(force = false)
                 }
 
                 override fun onLost(network: Network) {
@@ -269,7 +326,7 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun restartLanServer() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val port = settings.value.lanServerPort
             lanWebServer.restart(port)
         }
@@ -279,71 +336,156 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         lanWebServer.refreshNetworkAddress()
     }
 
-    /**
-     * Battery-optimized clock & OLED burn-in loop:
-     * - When seconds are hidden (default), wakes only once per minute boundary instead of every second.
-     * - When seconds are enabled, updates every 1000ms.
-     */
-    private fun startClockAndBurnInLoop() {
-        viewModelScope.launch {
-            var tick = 0L
-            while (isActive) {
-                val now = System.currentTimeMillis()
-                val cal = Calendar.getInstance().apply { timeInMillis = now }
-                val cfg = settings.value
-                val (dx, dy) = if (cfg.burnInProtection && cfg.isPermanentPanelMode) {
-                    val phase = (tick / 2L) * 0.65
-                    (sin(phase) * 4.0).roundToInt() to (cos(phase * 0.7) * 3.0).roundToInt()
-                } else {
-                    0 to 0
+    private fun startClockLoop() {
+        viewModelScope.launch(safeHandler) {
+            combine(
+                settings.map { it.showSecondsInClock },
+                settings.map { it.use24HourFormat },
+                _isForeground
+            ) { showSec, use24h, fg -> Triple(showSec, use24h, fg) }
+                .distinctUntilChanged()
+                .collectLatest { (showSeconds, use24h, isFg) ->
+                    if (!isFg) return@collectLatest
+                    while (isActive) {
+                        val now = System.currentTimeMillis()
+                        val cal = Calendar.getInstance().apply { timeInMillis = now }
+                        val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+                        _clockState.value = ClockUiState(
+                            timeHm = DateTimeUtils.formatClockHm(now, use24h),
+                            seconds = DateTimeUtils.formatClockSeconds(now),
+                            fullDate = DateTimeUtils.formatFullDate(now),
+                            currentHour = hour24,
+                            currentMinute = cal.get(Calendar.MINUTE),
+                            use24HourFormat = use24h,
+                            periodLabel = if (use24h) "" else DateTimeUtils.formatPeriodPtBr(hour24),
+                            burnInOffsetX = 0,
+                            burnInOffsetY = 0
+                        )
+                        if (showSeconds) {
+                            val ms = cal.get(Calendar.MILLISECOND)
+                            delay((1000L - ms).coerceIn(200L, 1000L))
+                        } else {
+                            val sec = cal.get(Calendar.SECOND)
+                            val ms = cal.get(Calendar.MILLISECOND)
+                            val delayUntilNextMin = ((60 - sec) * 1000L - ms).coerceIn(1000L, 60_000L)
+                            delay(delayUntilNextMin)
+                        }
+                    }
                 }
-                _clockState.value = ClockUiState(
-                    timeHm = DateTimeUtils.formatClockHm(now),
-                    seconds = DateTimeUtils.formatClockSeconds(now),
-                    fullDate = DateTimeUtils.formatFullDate(now),
-                    currentHour = cal.get(Calendar.HOUR_OF_DAY),
-                    burnInOffsetX = dx,
-                    burnInOffsetY = dy
-                )
-                tick++
-                if (cfg.showSecondsInClock) {
-                    delay(1000L)
-                } else {
-                    val sec = cal.get(Calendar.SECOND)
-                    val ms = cal.get(Calendar.MILLISECOND)
-                    val delayUntilNextMin = ((60 - sec) * 1000L - ms).coerceIn(1000L, 60_000L)
-                    delay(delayUntilNextMin)
+        }
+    }
+
+    private fun startNewsRotationLoop() {
+        viewModelScope.launch(safeHandler) {
+            _isForeground.collectLatest { isFg ->
+                if (!isFg) return@collectLatest
+                while (isActive) {
+                    delay(12_000L)
+                    val count = newsArticles.value.size
+                    if (count > 1) {
+                        _newsRotationIndex.value = (_newsRotationIndex.value + 1) % count
+                    } else {
+                        _newsRotationIndex.value = 0
+                    }
                 }
             }
         }
     }
 
-    private fun initializeWeather() {
-        viewModelScope.launch {
+    private fun observeNewsRegionChanges() {
+        viewModelScope.launch(safeHandler) {
+            var firstEmission = true
+            settings.map { it.newsRegionQuery.trim() }
+                .distinctUntilChanged()
+                .collect {
+                    if (firstEmission) {
+                        firstEmission = false
+                    } else if (_hasInternet.value) {
+                        _newsRotationIndex.value = 0
+                        refreshNewsIfDue(force = true)
+                    }
+                }
+        }
+    }
+
+    private fun observeSatellitePreferenceChanges() {
+        viewModelScope.launch(safeHandler) {
+            var firstEmission = true
+            combine(
+                settings.map { listOf(it.satelliteZoomLevel, it.satelliteMapStyle, it.windyModel, it.windyApiKey) },
+                weatherRepo.selectedCity
+            ) { satPrefs, city ->
+                satPrefs + listOf(city?.id ?: -1L)
+            }
+                .distinctUntilChanged()
+                .collect {
+                    if (firstEmission) {
+                        firstEmission = false
+                    } else if (_hasInternet.value) {
+                        refreshSatellite(force = true)
+                    }
+                }
+        }
+    }
+
+    private fun initializeWeatherAndNews() {
+        viewModelScope.launch(safeHandler) {
             weatherRepo.ensureDefaultCity()
             val cached = weatherRepo.getCachedSnapshot()
             if (cached != null) {
                 _weatherState.value = WeatherUiState.Success(cached, isRefreshing = true)
             }
             refreshWeather()
+            refreshSatellite(force = false)
+            refreshNewsIfDue(force = false)
+        }
+    }
+
+    private fun startWeatherRefreshLoop() {
+        viewModelScope.launch(safeHandler) {
+            _isForeground.collectLatest { isFg ->
+                if (!isFg) return@collectLatest
+                while (isActive) {
+                    delay(WEATHER_REFRESH_INTERVAL_MS)
+                    if (_hasInternet.value) {
+                        refreshWeather()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startSatelliteRefreshLoop() {
+        viewModelScope.launch(safeHandler) {
+            _isForeground.collectLatest { isFg ->
+                if (!isFg) return@collectLatest
+                while (isActive) {
+                    delay(SATELLITE_REFRESH_INTERVAL_MS)
+                    if (_hasInternet.value) {
+                        refreshSatellite(force = true)
+                    }
+                }
+            }
         }
     }
 
     private fun startAutoRefreshLoop() {
-        viewModelScope.launch {
-            while (isActive) {
-                val minutes = settings.value.refreshIntervalMinutes.coerceAtLeast(1)
-                delay(minutes * 60_000L)
-                if (_hasInternet.value) {
-                    refreshWeather()
-                    refreshAlexaIfConfigured()
+        viewModelScope.launch(safeHandler) {
+            _isForeground.collectLatest { isFg ->
+                if (!isFg) return@collectLatest
+                while (isActive) {
+                    val minutes = settings.value.refreshIntervalMinutes.coerceAtLeast(2)
+                    delay(minutes * 60_000L)
+                    if (_hasInternet.value) {
+                        refreshNewsIfDue(force = false)
+                    }
                 }
             }
         }
     }
 
     fun refreshWeather() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val existing = (_weatherState.value as? WeatherUiState.Success)?.snapshot
                 ?: (_weatherState.value as? WeatherUiState.Error)?.cached
             if (existing != null) {
@@ -352,7 +494,10 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
                 _weatherState.value = WeatherUiState.Loading
             }
             weatherRepo.fetchForecastForSelectedCity()
-                .onSuccess { snap -> _weatherState.value = WeatherUiState.Success(snap, isRefreshing = false) }
+                .onSuccess { snap ->
+                    lastWeatherSuccessMs = System.currentTimeMillis()
+                    _weatherState.value = WeatherUiState.Success(snap, isRefreshing = false)
+                }
                 .onFailure { err ->
                     _weatherState.value = WeatherUiState.Error(
                         message = err.localizedMessage ?: "Falha ao atualizar previsão do tempo.",
@@ -362,8 +507,72 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun refreshSatellite(force: Boolean = false) {
+        viewModelScope.launch(safeHandler) {
+            val existing = (_satelliteState.value as? SatelliteUiState.Success)?.snapshot
+                ?: (_satelliteState.value as? SatelliteUiState.Error)?.cached
+            if (existing != null) {
+                _satelliteState.value = SatelliteUiState.Success(existing, isRefreshing = true)
+            } else {
+                _satelliteState.value = SatelliteUiState.Loading
+            }
+
+            weatherRepo.ensureDefaultCity()
+            val selected = weatherRepo.selectedCity.first()
+            val lat = selected?.latitude ?: -23.5505
+            val lon = selected?.longitude ?: -46.6333
+            val cityName = selected?.name ?: "São Paulo"
+            val cfg = settings.value
+
+            satelliteRepo.fetchLiveSatellite(
+                cityName = cityName,
+                latitude = lat,
+                longitude = lon,
+                zoom = cfg.satelliteZoomLevel,
+                mapStyle = cfg.satelliteMapStyle,
+                windyModel = cfg.windyModel,
+                forceRefresh = force
+            ).onSuccess { snap ->
+                lastSatelliteSuccessMs = System.currentTimeMillis()
+                _satelliteState.value = SatelliteUiState.Success(snap, isRefreshing = false)
+            }.onFailure { err ->
+                _satelliteState.value = SatelliteUiState.Error(
+                    message = err.localizedMessage ?: "Falha ao atualizar satélite infravermelho.",
+                    cached = existing
+                )
+            }
+        }
+    }
+
+    fun updateSatellitePreferences(
+        mapStyle: String? = null,
+        zoomLevel: Int? = null,
+        showRadarOverlay: Boolean? = null
+    ) {
+        viewModelScope.launch(safeHandler) {
+            settingsDataStore.updateSettings { current ->
+                current.copy(
+                    satelliteMapStyle = mapStyle ?: current.satelliteMapStyle,
+                    satelliteZoomLevel = zoomLevel?.coerceIn(4, 13) ?: current.satelliteZoomLevel,
+                    satelliteShowRadarOverlay = showRadarOverlay ?: current.satelliteShowRadarOverlay
+                )
+            }
+        }
+    }
+
+    fun refreshNewsIfDue(force: Boolean = false) {
+        viewModelScope.launch(safeHandler) {
+            val customRegion = settings.value.newsRegionQuery.trim()
+            val cityFallback = (_weatherState.value as? WeatherUiState.Success)?.snapshot?.cityName
+                ?: (_weatherState.value as? WeatherUiState.Error)?.cached?.cityName
+                ?: ""
+            val query = customRegion.ifBlank { cityFallback }
+            newsRepo.refreshIfDue(query, force = force)
+        }
+    }
+
     fun searchCities(query: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _isSearchingCity.value = true
             weatherRepo.searchCities(query)
                 .onSuccess { _citySearchResults.value = it }
@@ -373,7 +582,7 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun selectSearchResult(result: GeocodingResultDto) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             weatherRepo.addAndSelectCity(
                 name = result.name,
                 region = result.admin1.orEmpty(),
@@ -383,30 +592,37 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
             )
             _citySearchResults.value = emptyList()
             refreshWeather()
+            refreshSatellite(force = true)
+            refreshNewsIfDue(force = true)
         }
     }
 
     fun selectFavoriteCity(city: FavoriteCityEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             weatherRepo.selectCity(city.id)
             refreshWeather()
+            refreshSatellite(force = true)
+            refreshNewsIfDue(force = true)
         }
     }
 
     fun deleteFavoriteCity(city: FavoriteCityEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             weatherRepo.deleteCity(city)
             refreshWeather()
+            refreshSatellite(force = true)
         }
     }
 
     fun detectLocationAndSetCity() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _locationDetectStatus.value = "Obtendo localização..."
             weatherRepo.detectCurrentLocationCity()
                 .onSuccess { city ->
                     _locationDetectStatus.value = "Cidade atualizada: ${city.name}"
                     refreshWeather()
+                    refreshSatellite(force = true)
+                    refreshNewsIfDue(force = true)
                 }
                 .onFailure { err ->
                     _locationDetectStatus.value = err.localizedMessage ?: "Erro ao detectar localização."
@@ -418,7 +634,6 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         _locationDetectStatus.value = null
     }
 
-    // Calendar
     fun selectDate(date: SimpleDateKey) {
         _selectedDate.value = date
     }
@@ -428,15 +643,15 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun saveCalendarEvent(event: CalendarEventEntity) {
-        viewModelScope.launch { calendarRepo.saveEvent(event) }
+        viewModelScope.launch(safeHandler) { calendarRepo.saveEvent(event) }
     }
 
     fun deleteCalendarEvent(event: CalendarEventEntity) {
-        viewModelScope.launch { calendarRepo.deleteEvent(event) }
+        viewModelScope.launch(safeHandler) { calendarRepo.deleteEvent(event) }
     }
 
     fun importDeviceCalendar() {
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             _calendarSyncMessage.value = "Sincronizando agenda do aparelho..."
             calendarRepo.importDeviceGoogleCalendarEvents()
                 .onSuccess { count ->
@@ -456,164 +671,8 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         _calendarSyncMessage.value = null
     }
 
-    // Smarter Alexa & Amazon Account Integration
-    fun refreshAlexaIfConfigured() {
-        viewModelScope.launch {
-            val cfg = settingsDataStore.settingsFlow.first()
-            if (cfg.alexaAccessToken.isBlank()) {
-                _alexaState.value = AlexaConnectionState.Disconnected
-                return@launch
-            }
-
-            _alexaState.value = AlexaConnectionState.Loading
-
-            var profile: AmazonAccountProfile? = if (cfg.amazonAccountName.isNotBlank()) {
-                AmazonAccountProfile(cfg.amazonUserId, cfg.amazonAccountName, cfg.amazonAccountEmail)
-            } else null
-
-            if (profile == null) {
-                val fetched = smartHomeRepo.fetchAmazonProfile(cfg.alexaAccessToken).getOrNull()
-                if (fetched != null) {
-                    profile = fetched
-                    settingsDataStore.updateSettings {
-                        it.copy(
-                            amazonUserId = fetched.userId,
-                            amazonAccountName = fetched.name,
-                            amazonAccountEmail = fetched.email,
-                            alexaUserLabel = fetched.name.ifBlank { it.alexaUserLabel }
-                        )
-                    }
-                }
-            }
-
-            if (cfg.alexaApiBaseUrl.isBlank()) {
-                _alexaState.value = AlexaConnectionState.AccountReadyNoEndpoint(profile)
-                return@launch
-            }
-
-            smartHomeRepo.fetchDevices(cfg.alexaApiBaseUrl, cfg.alexaAccessToken)
-                .onSuccess { devices ->
-                    _alexaState.value = AlexaConnectionState.Connected(
-                        devices = devices,
-                        syncedAtMillis = System.currentTimeMillis(),
-                        profile = profile
-                    )
-                }
-                .onFailure { err ->
-                    _alexaState.value = AlexaConnectionState.Error(
-                        message = err.localizedMessage ?: "Falha ao consultar dispositivos Alexa.",
-                        profile = profile
-                    )
-                }
-        }
-    }
-
-    fun saveAlexaConfig(clientId: String, apiBaseUrl: String, accessToken: String, userLabel: String) {
-        viewModelScope.launch {
-            val trimmedToken = accessToken.trim()
-            val profile = if (trimmedToken.isNotBlank()) {
-                smartHomeRepo.fetchAmazonProfile(trimmedToken).getOrNull()
-            } else null
-
-            settingsDataStore.updateSettings {
-                it.copy(
-                    alexaClientId = clientId.trim(),
-                    alexaApiBaseUrl = apiBaseUrl.trim(),
-                    alexaAccessToken = trimmedToken,
-                    amazonUserId = profile?.userId ?: it.amazonUserId,
-                    amazonAccountName = profile?.name ?: it.amazonAccountName,
-                    amazonAccountEmail = profile?.email ?: it.amazonAccountEmail,
-                    alexaUserLabel = profile?.name?.takeIf { n -> n.isNotBlank() }
-                        ?: userLabel.trim()
-                )
-            }
-            refreshAlexaIfConfigured()
-        }
-    }
-
-    fun disconnectAlexa() {
-        viewModelScope.launch {
-            settingsDataStore.updateSettings {
-                it.copy(
-                    alexaAccessToken = "",
-                    alexaUserLabel = "",
-                    amazonAccountName = "",
-                    amazonAccountEmail = "",
-                    amazonUserId = ""
-                )
-            }
-            _alexaState.value = AlexaConnectionState.Disconnected
-        }
-    }
-
-    fun handleAlexaOAuthRedirect(fragmentOrQuery: String) {
-        val tokenMatch = Regex("access_token=([^&]+)").find(fragmentOrQuery)
-        val token = tokenMatch?.groupValues?.getOrNull(1)?.let {
-            java.net.URLDecoder.decode(it, "UTF-8")
-        }
-        if (!token.isNullOrBlank()) {
-            viewModelScope.launch {
-                val profile = smartHomeRepo.fetchAmazonProfile(token).getOrNull()
-                settingsDataStore.updateSettings {
-                    it.copy(
-                        alexaAccessToken = token,
-                        amazonUserId = profile?.userId.orEmpty(),
-                        amazonAccountName = profile?.name.orEmpty(),
-                        amazonAccountEmail = profile?.email.orEmpty(),
-                        alexaUserLabel = profile?.name?.takeIf { n -> n.isNotBlank() }
-                            ?: "Amazon LWA Conectado"
-                    )
-                }
-                refreshAlexaIfConfigured()
-            }
-        }
-    }
-
-    fun buildAlexaLwaUrl(clientId: String): String = smartHomeRepo.buildLwaAuthorizationUrl(clientId)
-
-    fun toggleSmartDevicePower(device: SmartHomeDevice) {
-        viewModelScope.launch {
-            val cfg = settings.value
-            val currentConn = _alexaState.value as? AlexaConnectionState.Connected ?: return@launch
-            smartHomeRepo.togglePower(cfg.alexaApiBaseUrl, cfg.alexaAccessToken, device, !device.isOn)
-                .onSuccess { updatedDevice ->
-                    val nextList = currentConn.devices.map { item ->
-                        if (item.id == device.id) updatedDevice ?: item.copy(isOn = !device.isOn) else item
-                    }
-                    _alexaState.value = currentConn.copy(
-                        devices = nextList,
-                        syncedAtMillis = System.currentTimeMillis()
-                    )
-                }
-                .onFailure { err ->
-                    _alexaState.value = AlexaConnectionState.Error(
-                        message = err.localizedMessage ?: "Erro ao enviar comando ao dispositivo.",
-                        profile = currentConn.profile
-                    )
-                }
-        }
-    }
-
-    fun setSmartDeviceBrightness(device: SmartHomeDevice, brightness: Int) {
-        viewModelScope.launch {
-            val cfg = settings.value
-            val currentConn = _alexaState.value as? AlexaConnectionState.Connected ?: return@launch
-            smartHomeRepo.setBrightness(cfg.alexaApiBaseUrl, cfg.alexaAccessToken, device, brightness)
-                .onSuccess { updatedDevice ->
-                    val nextList = currentConn.devices.map { item ->
-                        if (item.id == device.id) updatedDevice ?: item.copy(brightness = brightness, isOn = brightness > 0) else item
-                    }
-                    _alexaState.value = currentConn.copy(
-                        devices = nextList,
-                        syncedAtMillis = System.currentTimeMillis()
-                    )
-                }
-        }
-    }
-
-    // Settings & Customization
     fun updateSettings(transform: (PanelSettings) -> PanelSettings) {
-        viewModelScope.launch { settingsDataStore.updateSettings(transform) }
+        viewModelScope.launch(safeHandler) { settingsDataStore.updateSettings(transform) }
     }
 
     fun setDashboardLayout(layout: DashboardLayoutStyle) {
@@ -636,36 +695,35 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         updateSettings { it.copy(orientationMode = mode) }
     }
 
-    fun toggleModuleEnabled(moduleId: DashboardModuleId) {
-        updateSettings { cfg ->
-            val next = cfg.moduleConfigs.map {
-                if (it.moduleId == moduleId) it.copy(enabled = !it.enabled) else it
-            }
-            cfg.copy(moduleConfigs = next)
+    fun setTouchLock(enabled: Boolean) {
+        updateSettings { it.copy(touchLockEnabled = enabled) }
+    }
+
+    private fun isTimeInRangeHm(hour: Int, minute: Int, startHm: String, endHm: String): Boolean {
+        val startMin = parseHmMinutes(startHm, 23 * 60)
+        val endMin = parseHmMinutes(endHm, 6 * 60 + 30)
+        val nowMin = hour * 60 + minute
+        return if (startMin == endMin) {
+            false
+        } else if (startMin < endMin) {
+            nowMin in startMin until endMin
+        } else {
+            nowMin >= startMin || nowMin < endMin
         }
     }
 
-    fun setModuleSize(moduleId: DashboardModuleId, size: ModuleSize) {
-        updateSettings { cfg ->
-            val next = cfg.moduleConfigs.map {
-                if (it.moduleId == moduleId) it.copy(size = size) else it
-            }
-            cfg.copy(moduleConfigs = next)
-        }
-    }
-
-    fun moveModule(fromIndex: Int, toIndex: Int) {
-        updateSettings { cfg ->
-            val list = cfg.moduleConfigs.sortedBy { it.order }.toMutableList()
-            if (fromIndex !in list.indices || toIndex !in list.indices) return@updateSettings cfg
-            val item = list.removeAt(fromIndex)
-            list.add(toIndex, item)
-            val reindexed = list.mapIndexed { idx, mod -> mod.copy(order = idx) }
-            cfg.copy(moduleConfigs = reindexed)
-        }
+    private fun parseHmMinutes(hm: String, fallback: Int): Int {
+        val parts = hm.split(":")
+        if (parts.size != 2) return fallback
+        val h = parts[0].toIntOrNull()?.coerceIn(0, 23) ?: return fallback
+        val m = parts[1].toIntOrNull()?.coerceIn(0, 59) ?: return fallback
+        return h * 60 + m
     }
 
     companion object {
+        const val WEATHER_REFRESH_INTERVAL_MS = 2 * 60_000L
+        const val SATELLITE_REFRESH_INTERVAL_MS = 60_000L
+
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

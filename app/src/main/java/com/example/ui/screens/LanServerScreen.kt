@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,11 +50,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.remote.server.LanServerPhase
 import com.example.data.remote.server.LanServerState
+import com.example.ui.components.AutoFitSingleLineText
 import com.example.ui.components.ModuleCardHeader
 import com.example.ui.components.SmartGlassCard
-import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
@@ -61,9 +65,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LanServerScreen(
     lanServerState: LanServerState,
+    sleepModeActive: Boolean = false,
+    hasWriteBrightnessPermission: Boolean = true,
+    onRequestWriteBrightnessPermission: () -> Unit = {},
     onRefreshIp: () -> Unit,
     onBackToDashboard: () -> Unit,
     modifier: Modifier = Modifier
@@ -103,14 +111,17 @@ fun LanServerScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
                     onClick = onBackToDashboard,
-                    modifier = Modifier.height(48.dp).testTag("back_to_dashboard_button")
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .height(48.dp)
+                        .testTag("back_to_dashboard_button")
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -120,7 +131,8 @@ fun LanServerScreen(
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    contentColor = MaterialTheme.colorScheme.primary
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -129,7 +141,7 @@ fun LanServerScreen(
                     ) {
                         Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(
-                            text = "Beta 0.0.02 · Somente leitura no celular",
+                            text = "Beta 1.3.5 · Painel completo na rede",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -140,6 +152,7 @@ fun LanServerScreen(
 
         item {
             SmartGlassCard(
+                allowBackdropOverride = false,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("lan_server_status_card")
@@ -167,7 +180,7 @@ fun LanServerScreen(
                         Column {
                             Text(text = phaseTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = "Nenhuma configuração pode ser alterada pelo celular. Use o endereço abaixo no navegador:",
+                                text = "Configure todas as telas e o visual pelo navegador do computador ou outro celular:",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -195,21 +208,25 @@ fun LanServerScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "DIGITE ESTE ENDEREÇO NO NAVEGADOR DO PC OU OUTRO APARELHO",
+                            text = "DIGITE ESTE ENDEREÇO NO NAVEGADOR DO PC OU CELULAR",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
+                        AutoFitSingleLineText(
                             text = lanServerState.webUrl,
                             style = MaterialTheme.typography.headlineMedium.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
                             ),
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.testTag("lan_server_url_text")
+                            maxFontSize = 26.sp,
+                            minFontSize = 15.sp,
+                            modifier = Modifier.fillMaxWidth().testTag("lan_server_url_text")
                         )
                         Text(
-                            text = "IP: ${lanServerState.ipAddress.ifBlank { "127.0.0.1" }} · Porta: ${lanServerState.port}",
+                            text = "IP: ${lanServerState.ipAddress.ifBlank { "127.0.0.1" }} · Porta: ${lanServerState.port}" +
+                                if (sleepModeActive) " · Modo Dormir Ativo" else "",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -255,35 +272,56 @@ fun LanServerScreen(
             }
         }
 
+        if (!hasWriteBrightnessPermission) {
+            item {
+                SmartGlassCard(allowBackdropOverride = false, modifier = Modifier.fillMaxWidth()) {
+                    ModuleCardHeader(title = "Permissão para Brilho Automático (Modo Dormir)", icon = Icons.Rounded.Info)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "O Smart Deck já reduz o brilho da janela e escurece os gadgets durante o Modo Dormir. Se desejar permitir que ele reduza também o brilho do sistema Android à noite, autorize abaixo:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onRequestWriteBrightnessPermission,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Permitir Ajuste de Brilho do Sistema")
+                    }
+                }
+            }
+        }
+
         item {
-            SmartGlassCard(modifier = Modifier.fillMaxWidth()) {
+            SmartGlassCard(allowBackdropOverride = false, modifier = Modifier.fillMaxWidth()) {
                 ModuleCardHeader(title = "Como Configurar Tudo pela Web", icon = Icons.Rounded.Info)
                 Spacer(modifier = Modifier.height(10.dp))
                 StepItem(
                     number = "1",
                     title = "Conecte na mesma rede Wi-Fi",
-                    desc = "Deixe o celular e o computador (ou notebook) conectados no mesmo Wi-Fi com internet ativa."
+                    desc = "Deixe o celular e o computador (ou outro celular) conectados no mesmo Wi-Fi com internet ativa."
                 )
                 StepItem(
                     number = "2",
                     title = "Abra o endereço acima no navegador",
-                    desc = "Digite ${lanServerState.webUrl} na barra de endereços do Chrome, Edge ou Safari."
+                    desc = "Digite ${lanServerState.webUrl} na barra de endereços. A página é simples, intuitiva e funciona no PC e no celular."
                 )
                 StepItem(
                     number = "3",
-                    title = "Configure tudo de forma visual e fácil",
-                    desc = "Escolha o layout (Clara, Escura, Moderna ou Modificada), ative até 5 telas rotativas, envie fotos ou GIF, escolha o estilo dos relógios, gadgets, cidade do clima, agenda e sua conta Amazon Alexa."
+                    title = "Escolha telas, satélite ao vivo e estilo sem barra",
+                    desc = "Ative Clima com Defesa Civil e Windy, Satélite Infravermelho (atualizado a cada 5 min), Relógios, Fotos sem corte, Lembretes, Notícias, opção sem barra translúcida e Cores em Movimento."
                 )
                 StepItem(
                     number = "4",
-                    title = "Salve e deixe o painel rodando sozinho",
-                    desc = "Ao clicar em \"Salvar Tudo no Celular\" na página Web, as telas passam a alternar automaticamente de forma lenta e suave no celular."
+                    title = "Salve e deixe rodando com economia de bateria",
+                    desc = "Ao clicar em \"Salvar Tudo no Celular\" na página Web, tudo atualiza na hora com gasto reduzido de energia."
                 )
             }
         }
 
         item {
-            SmartGlassCard(modifier = Modifier.fillMaxWidth()) {
+            SmartGlassCard(allowBackdropOverride = false, modifier = Modifier.fillMaxWidth()) {
                 ModuleCardHeader(title = "Última Sincronização Recebida", icon = Icons.Rounded.Computer)
                 Spacer(modifier = Modifier.height(8.dp))
                 val lastSyncMs = lanServerState.lastSyncFromPcMs

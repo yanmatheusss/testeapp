@@ -41,9 +41,71 @@ data class SimpleDateKey(
 object DateTimeUtils {
     private val ptBr = Locale("pt", "BR")
 
-    fun formatClockHm(millis: Long = System.currentTimeMillis()): String {
-        val sdf = SimpleDateFormat("HH:mm", ptBr)
-        return sdf.format(Date(millis))
+    fun formatPeriodPtBr(hour24: Int): String = when (hour24.coerceIn(0, 23)) {
+        in 0..4 -> "da madrugada"
+        in 5..11 -> "da manhã"
+        in 12..17 -> "da tarde"
+        else -> "da noite"
+    }
+
+    fun formatHourMinute(hour24: Int, minute: Int, use24HourFormat: Boolean = true): String {
+        val h24 = hour24.coerceIn(0, 23)
+        val min = minute.coerceIn(0, 59)
+        val displayHour = if (use24HourFormat) {
+            h24
+        } else {
+            val mod = h24 % 12
+            if (mod == 0) 12 else mod
+        }
+        return String.format(Locale.US, "%02d:%02d", displayHour, min)
+    }
+
+    fun formatClockHm(
+        millis: Long = System.currentTimeMillis(),
+        use24HourFormat: Boolean = true
+    ): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = millis }
+        return formatHourMinute(
+            hour24 = cal.get(Calendar.HOUR_OF_DAY),
+            minute = cal.get(Calendar.MINUTE),
+            use24HourFormat = use24HourFormat
+        )
+    }
+
+    fun formatClockWithPeriod(
+        millis: Long = System.currentTimeMillis(),
+        use24HourFormat: Boolean = true,
+        showSeconds: Boolean = false
+    ): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = millis }
+        val h24 = cal.get(Calendar.HOUR_OF_DAY)
+        val min = cal.get(Calendar.MINUTE)
+        val sec = cal.get(Calendar.SECOND)
+        val base = formatHourMinute(h24, min, use24HourFormat)
+        val timePart = if (showSeconds) {
+            "$base:${sec.toString().padStart(2, '0')}"
+        } else {
+            base
+        }
+        return if (use24HourFormat) timePart else "$timePart ${formatPeriodPtBr(h24)}"
+    }
+
+    fun formatHmString(
+        hm24: String,
+        use24HourFormat: Boolean = true,
+        includePeriod: Boolean = true
+    ): String {
+        val trimmed = hm24.trim()
+        val parts = trimmed.split(":")
+        if (parts.size < 2) return trimmed
+        val h24 = parts[0].toIntOrNull()?.coerceIn(0, 23) ?: return trimmed
+        val min = parts[1].take(2).toIntOrNull()?.coerceIn(0, 59) ?: return trimmed
+        val formatted = formatHourMinute(h24, min, use24HourFormat)
+        return if (use24HourFormat || !includePeriod) {
+            formatted
+        } else {
+            "$formatted ${formatPeriodPtBr(h24)}"
+        }
     }
 
     fun formatClockSeconds(millis: Long = System.currentTimeMillis()): String {

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -9,7 +11,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,20 +30,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,22 +48,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.data.remote.server.LanServerPhase
 import com.example.data.remote.server.LanServerState
 import com.example.ui.components.SmartGlassCard
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.StatusDanger
-import com.example.ui.theme.StatusSuccess
-import com.example.ui.theme.StatusWarning
 import kotlinx.coroutines.delay
 
 @Composable
@@ -75,32 +68,57 @@ fun AnimatedOpeningSplashScreen(
     lanServerState: LanServerState,
     modifier: Modifier = Modifier
 ) {
-    val loadingMessages = remember {
+    val stages = remember {
         listOf(
-            "Aguarde... preparando o Smart Deck Beta 0.0.02",
-            "Hospedando painel Web LAN intuitivo para o computador...",
-            "Sincronizando relógio, clima 1 min e economia de bateria...",
-            "Preparando transições suaves das telas rotativas..."
+            "Carregando página web...",
+            "Montando o IP na rede local...",
+            "Ficando online · Painel pronto!"
         )
     }
-    var msgIndex by remember { mutableIntStateOf(0) }
+    var stageIndex by remember { mutableIntStateOf(0) }
+    var showStatuses by remember { mutableStateOf(false) }
+
+    val liftProgress = remember { Animatable(0f) }
+
     LaunchedEffect(Unit) {
+        liftProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 1150, easing = FastOutSlowInEasing)
+        )
+        showStatuses = true
         while (true) {
-            delay(850L)
-            msgIndex = (msgIndex + 1) % loadingMessages.size
+            delay(650L)
+            if (stageIndex < stages.lastIndex) {
+                stageIndex += 1
+            } else {
+                break
+            }
         }
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "splash_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.06f,
+    val floatTransition = rememberInfiniteTransition(label = "splash_2d_float")
+    val swayX by floatTransition.animateFloat(
+        initialValue = -6f,
+        targetValue = 6f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "logo_scale"
+        label = "sway_x"
     )
+    val swayRot by floatTransition.animateFloat(
+        initialValue = -3f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "sway_rot"
+    )
+
+    val slideUpPx = (1f - liftProgress.value) * 140f
+    val arcX = kotlin.math.sin(liftProgress.value * Math.PI).toFloat() * 28f + swayX
+    val iconScale = 0.85f + liftProgress.value * 0.15f
 
     Box(
         modifier = modifier
@@ -108,7 +126,7 @@ fun AnimatedOpeningSplashScreen(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
                         MaterialTheme.colorScheme.background
                     )
                 )
@@ -118,84 +136,105 @@ fun AnimatedOpeningSplashScreen(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.widthIn(max = 560.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(88.dp)
-                    .scale(pulseScale)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    .size(96.dp)
+                    .graphicsLayer {
+                        translationY = slideUpPx
+                        translationX = arcX
+                        rotationZ = swayRot
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF0C2E42), Color(0xFF062232))
+                        )
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Dashboard,
-                    contentDescription = "Smart Deck",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(46.dp)
-                )
-            }
+                Canvas(modifier = Modifier.size(54.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val cyan = Color(0xFF1CC5F2)
+                    val white = Color(0xFFF0FBFF)
+                    val pad = w * 0.06f
+                    val gap = w * 0.10f
+                    val tileW = (w - pad * 2 - gap) / 2f
+                    val tileH = (h - pad * 2 - gap) / 2f
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Smart Deck",
-                    style = MaterialTheme.typography.displaySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    contentColor = MaterialTheme.colorScheme.primary
-                ) {
-                    Text(
-                        text = "BETA 0.0.02",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                    drawRoundRect(cyan, Offset(pad, pad), Size(tileW, tileH), CornerRadius(10f, 10f))
+                    drawRoundRect(white, Offset(pad + tileW + gap, pad), Size(tileW, tileH), CornerRadius(10f, 10f))
+                    drawRoundRect(cyan.copy(alpha = 0.85f), Offset(pad, pad + tileH + gap), Size(tileW, tileH), CornerRadius(10f, 10f))
+                    drawRoundRect(cyan, Offset(pad + tileW + gap, pad + tileH + gap), Size(tileW, tileH), CornerRadius(10f, 10f))
                 }
             }
 
-            Text(
-                text = "App passa para a versão Beta 0.0.02",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            AnimatedContent(
-                targetState = loadingMessages[msgIndex],
-                transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
-                label = "splash_text"
-            ) { text ->
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            AnimatedVisibility(
+                visible = liftProgress.value > 0.45f,
+                enter = fadeIn(tween(450)) + slideInVertically(tween(450)) { it / 3 }
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = lanServerState.statusText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Smart Deck",
+                            style = MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = "BETA 1.3.5",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = stages[stageIndex],
+                        transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(220)) },
+                        label = "splash_stage_text"
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = lanServerState.webUrl,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         }
     }
@@ -246,7 +285,7 @@ fun MandatoryInternetScreen(
                 )
 
                 Text(
-                    text = "O Smart Deck Beta 0.0.02 precisa de conexão ativa com a internet para atualizar o clima a cada 1 minuto, sincronizar sua conta Amazon Alexa e hospedar o painel de configuração na Web.",
+                    text = "O Smart Deck Beta 1.3.5 precisa de conexão ativa com a internet para atualizar o clima com alertas e satélite ao vivo, buscar notícias locais com fotos e hospedar o painel Web LAN.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -264,190 +303,6 @@ fun MandatoryInternetScreen(
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Verificar Conexão")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun WaitingPcConfirmationScreen(
-    lanServerState: LanServerState,
-    hasSavedConfigBefore: Boolean,
-    onContinueSaved: () -> Unit,
-    onRefreshIp: () -> Unit,
-    onRestartServer: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(2500L)
-            copied = false
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        SmartGlassCard(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .testTag("waiting_pc_confirm_card")
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Computer,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Aguardando Confirmação na Página Web",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Smart Deck Beta 0.0.02 · Configuração 100% via Web",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = when (lanServerState.phase) {
-                        LanServerPhase.RUNNING -> StatusSuccess.copy(alpha = 0.16f)
-                        LanServerPhase.STARTING, LanServerPhase.NO_WIFI -> StatusWarning.copy(alpha = 0.16f)
-                        LanServerPhase.ERROR -> StatusDanger.copy(alpha = 0.16f)
-                    }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Wifi,
-                            contentDescription = null,
-                            tint = if (lanServerState.phase == LanServerPhase.RUNNING) StatusSuccess else StatusWarning,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (lanServerState.phase == LanServerPhase.RUNNING) "Online" else "Aguardando",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (lanServerState.phase == LanServerPhase.RUNNING) StatusSuccess else StatusWarning
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "ABRA ESTE ENDEREÇO NO NAVEGADOR DO COMPUTADOR",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = lanServerState.webUrl,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.testTag("waiting_pc_url_text")
-                    )
-                    Text(
-                        text = "Dentro da página no PC, clique em \"Confirmar Acesso e Abrir Painel\" ou envie suas alterações de telas, relógios e gadgets.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(lanServerState.webUrl))
-                        copied = true
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Rounded.CheckCircle else Icons.Rounded.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (copied) "Copiado!" else "Copiar IP")
-                }
-
-                OutlinedButton(
-                    onClick = onRefreshIp,
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Atualizar IP")
-                }
-
-                OutlinedButton(
-                    onClick = onRestartServer,
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Reiniciar")
-                }
-            }
-
-            if (hasSavedConfigBefore) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Button(
-                    onClick = onContinueSaved,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("continue_saved_panel_button")
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Continuar com última configuração salva")
                 }
             }
         }

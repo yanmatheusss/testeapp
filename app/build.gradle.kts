@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.smartdeck.kvwqzx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "0.0.02-beta"
+    versionCode = 9
+    versionName = "1.3.5-beta"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
