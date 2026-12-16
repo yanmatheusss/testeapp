@@ -41,12 +41,7 @@ data class SimpleDateKey(
 object DateTimeUtils {
     private val ptBr = Locale("pt", "BR")
 
-    fun formatPeriodPtBr(hour24: Int): String = when (hour24.coerceIn(0, 23)) {
-        in 0..4 -> "da madrugada"
-        in 5..11 -> "da manhã"
-        in 12..17 -> "da tarde"
-        else -> "da noite"
-    }
+    fun formatPeriodPtBr(hour24: Int): String = if (hour24.coerceIn(0, 23) < 12) "AM" else "PM"
 
     fun formatHourMinute(hour24: Int, minute: Int, use24HourFormat: Boolean = true): String {
         val h24 = hour24.coerceIn(0, 23)

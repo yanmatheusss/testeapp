@@ -15,6 +15,8 @@ import coil.decode.ImageDecoderDecoder
 import com.example.data.local.SmartDeckDatabase
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.remote.server.LanWebServer
+import com.example.data.remote.server.RemoteHostingManager
+import com.example.data.remote.weather.OpenMeteoAirQualityApi
 import com.example.data.remote.weather.OpenMeteoForecastApi
 import com.example.data.remote.weather.OpenMeteoGeocodingApi
 import com.example.data.remote.weather.SatelliteRepository
@@ -22,6 +24,9 @@ import com.example.data.remote.weather.WindyPointForecastService
 import com.example.data.repository.CalendarRepository
 import com.example.data.repository.NewsRepository
 import com.example.data.repository.WeatherRepository
+import com.example.system.AlertSoundPlayer
+import com.example.system.AmbientLightMonitor
+import com.example.system.BatteryStatusMonitor
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Cache
@@ -49,7 +54,7 @@ class AppContainer(context: Context) {
                 req.newBuilder()
                     .header(
                         "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 SmartDeck/1.3.5"
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 SmartDeck/1.5.1"
                     )
                     .build()
             } else {
@@ -76,6 +81,13 @@ class AppContainer(context: Context) {
         .build()
         .create(OpenMeteoGeocodingApi::class.java)
 
+    private val airQualityApi: OpenMeteoAirQualityApi = Retrofit.Builder()
+        .baseUrl("https://air-quality-api.open-meteo.com/")
+        .client(okHttpClient)
+        .addConverterFactory(MoshiConverterFactory.create(moshi))
+        .build()
+        .create(OpenMeteoAirQualityApi::class.java)
+
     val database: SmartDeckDatabase = SmartDeckDatabase.getInstance(appContext)
     val settingsDataStore: SettingsDataStore = SettingsDataStore(appContext)
 
@@ -94,7 +106,8 @@ class AppContainer(context: Context) {
         geocodingApi = geocodingApi,
         windyService = windyService,
         settingsDataStore = settingsDataStore,
-        moshi = moshi
+        moshi = moshi,
+        airQualityApi = airQualityApi
     )
 
     val calendarRepository: CalendarRepository = CalendarRepository(
@@ -107,12 +120,21 @@ class AppContainer(context: Context) {
         newsDao = database.newsArticleDao()
     )
 
+    val ambientLightMonitor: AmbientLightMonitor = AmbientLightMonitor(appContext)
+    val batteryStatusMonitor: BatteryStatusMonitor = BatteryStatusMonitor(appContext)
+    val alertSoundPlayer: AlertSoundPlayer = AlertSoundPlayer(appContext)
+    val remoteHostingManager: RemoteHostingManager = RemoteHostingManager(
+        context = appContext,
+        httpClient = okHttpClient
+    )
+
     val lanWebServer: LanWebServer = LanWebServer(
         context = appContext,
         settingsDataStore = settingsDataStore,
         weatherRepository = weatherRepository,
         calendarRepository = calendarRepository,
-        newsRepository = newsRepository
+        newsRepository = newsRepository,
+        remoteHostingManager = remoteHostingManager
     )
 }
 

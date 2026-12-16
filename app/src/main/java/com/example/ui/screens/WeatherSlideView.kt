@@ -58,7 +58,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,7 @@ import com.example.core.DateTimeUtils
 import com.example.data.local.prefs.PanelSlideConfig
 import com.example.data.remote.weather.AlertSeverity
 import com.example.data.remote.weather.TemperatureTrendInfo
+import com.example.data.remote.weather.WeatherAheadKind
 import com.example.data.remote.weather.WeatherAlert
 import com.example.data.remote.weather.WeatherMapper
 import com.example.data.remote.weather.WeatherSnapshot
@@ -123,7 +126,10 @@ fun WeatherOnlySlideContent(
 
     val hideBackdrop = LocalHideContentBackdrop.current
 
-    SmartGlassCard(modifier = modifier.fillMaxSize()) {
+    SmartGlassCard(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = 0.dp
+    ) {
         if (weatherSnapshot != null) {
             val statusText = remember(weatherSnapshot) { WeatherMapper.describeDetailedStatus(weatherSnapshot) }
             val rainSoonHint = remember(weatherSnapshot) {
@@ -135,13 +141,13 @@ fun WeatherOnlySlideContent(
             val trendInfo = remember(weatherSnapshot.daily7) {
                 WeatherMapper.computeFourDayTrend(weatherSnapshot)
             }
-            var showTrendBanner by remember(slide.slot, trendInfo?.message) {
+            var showTrendBanner by remember(slide.slot, weatherSnapshot.cityName, trendInfo?.message) {
                 mutableStateOf(trendInfo != null)
             }
-            LaunchedEffect(slide.slot, trendInfo?.message) {
+            LaunchedEffect(slide.slot, weatherSnapshot.cityName, trendInfo?.message) {
                 if (trendInfo != null) {
                     showTrendBanner = true
-                    delay(6_800L)
+                    delay(7_200L)
                     showTrendBanner = false
                 }
             }
@@ -158,8 +164,18 @@ fun WeatherOnlySlideContent(
             val highlightedDay = weatherSnapshot.daily7.getOrNull(safeDayIdx)
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val tightLayout = compactHeight || hasSideGadgets || maxHeight < 420.dp
-                val ultraTight = maxHeight < 350.dp
+                val hasAlertBanner = primaryAlert != null
+                val trendBannerCandidate = if (hasAlertBanner && maxHeight < 390.dp) null else trendInfo
+                val hasActiveTrendBanner = trendBannerCandidate != null && showTrendBanner
+                val animatedTrendReserve by animateDpAsState(
+                    targetValue = if (hasActiveTrendBanner) 34.dp else 0.dp,
+                    animationSpec = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    label = "trend_banner_reserve"
+                )
+                val extraBannerReserve = (if (hasAlertBanner) 38.dp else 0.dp) + animatedTrendReserve
+                val effectiveHeight = maxHeight - extraBannerReserve
+                val tightLayout = compactHeight || hasSideGadgets || effectiveHeight < 420.dp
+                val ultraTight = effectiveHeight < 340.dp
                 val narrowWidth = maxWidth < 460.dp
 
                 if (!hideBackdrop) {
@@ -177,32 +193,33 @@ fun WeatherOnlySlideContent(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            horizontal = if (tightLayout) 8.dp else 14.dp,
+                            horizontal = if (tightLayout) 10.dp else 14.dp,
                             vertical = if (ultraTight) 4.dp else if (tightLayout) 6.dp else 10.dp
                         ),
-                    verticalArrangement = Arrangement.spacedBy(if (ultraTight) 4.dp else if (tightLayout) 6.dp else 10.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (ultraTight) 3.dp else if (tightLayout) 5.dp else 8.dp)
                 ) {
                     // 1. Compact Civil Defense Scrolling Ticker Bar (omitted cleanly when no active alert)
                     if (primaryAlert != null) {
                         CivilDefenseTickerBar(
                             alert = primaryAlert,
                             sleepModeActive = sleepModeActive,
-                            compact = ultraTight
+                            compact = tightLayout || ultraTight
                         )
                     }
 
-                    // 1b. Transient 4-Day Temperature Trend Sliding Ticker (appears once for ~7s, fades out slowly)
-                    if (trendInfo != null) {
+                    // 1b. Transient 4-Day Weather Change Notice (gradual fade + smooth layout reflow when done)
+                    if (trendBannerCandidate != null) {
                         AnimatedVisibility(
                             visible = showTrendBanner,
-                            enter = fadeIn(tween(380, easing = FastOutSlowInEasing)) +
-                                expandVertically(tween(420, easing = FastOutSlowInEasing)),
-                            exit = fadeOut(tween(1500, easing = FastOutSlowInEasing)) +
-                                shrinkVertically(tween(1300, easing = FastOutSlowInEasing))
+                            enter = fadeIn(tween(480, easing = FastOutSlowInEasing)) +
+                                expandVertically(tween(520, easing = FastOutSlowInEasing)),
+                            exit = fadeOut(tween(1800, easing = FastOutSlowInEasing)) +
+                                shrinkVertically(tween(1600, easing = FastOutSlowInEasing))
                         ) {
                             TemperatureTrendTickerBar(
-                                trend = trendInfo,
-                                compact = ultraTight
+                                trend = trendBannerCandidate,
+                                sleepModeActive = sleepModeActive,
+                                compact = tightLayout || ultraTight
                             )
                         }
                     }
@@ -223,60 +240,72 @@ fun WeatherOnlySlideContent(
                                 weatherCode = weatherSnapshot.weatherCode,
                                 isDay = weatherSnapshot.isDay,
                                 size = when {
-                                    ultraTight -> 44.dp
-                                    tightLayout -> 54.dp
-                                    else -> 74.dp
+                                    ultraTight -> 50.dp
+                                    tightLayout -> 64.dp
+                                    else -> 86.dp
                                 },
                                 animated = slide.weatherAnimated && !sleepModeActive
                             )
 
+                            val tempMaxSp = when {
+                                ultraTight -> 60.sp
+                                tightLayout -> 78.sp
+                                else -> 98.sp
+                            }
                             Row(verticalAlignment = Alignment.Top) {
                                 AutoFitSingleLineText(
                                     text = "${weatherSnapshot.currentTempC.roundToInt()}",
                                     style = MaterialTheme.typography.displayLarge.copy(
                                         fontFamily = OutfitFontFamily,
                                         fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum"
+                                        lineHeight = (tempMaxSp.value * 0.90f).sp,
+                                        lineHeightStyle = LineHeightStyle(
+                                            alignment = LineHeightStyle.Alignment.Center,
+                                            trim = LineHeightStyle.Trim.Both
+                                        ),
+                                        fontFeatureSettings = "tnum",
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
                                     ),
                                     color = MaterialTheme.colorScheme.onBackground,
-                                    maxFontSize = when {
-                                        ultraTight -> 44.sp
-                                        tightLayout -> 52.sp
-                                        else -> 70.sp
-                                    },
-                                    minFontSize = 30.sp
+                                    maxFontSize = tempMaxSp,
+                                    minFontSize = 38.sp
                                 )
                                 Text(
                                     text = "°C",
-                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                    style = (if (ultraTight) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium).copy(
                                         fontFamily = OutfitFontFamily,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
                                     ),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 6.dp, start = 2.dp)
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (sleepModeActive) 0.58f else 1f),
+                                    modifier = Modifier.padding(top = if (ultraTight) 5.dp else 8.dp, start = 2.dp)
                                 )
                             }
 
+                            val rainTint = if (sleepModeActive) Color(0xFF475569) else Color(0xFF38BDF8)
+                            val humidityTint = if (sleepModeActive) Color(0xFF475569) else Color(0xFF60A5FA)
+                            val windTint = if (sleepModeActive) Color(0xFF475569) else Color(0xFF2DD4BF)
+
                             if (!narrowWidth) {
                                 Column(
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (ultraTight) 1.dp else 2.dp),
                                     modifier = Modifier.padding(start = 4.dp).weight(1f, fill = false)
                                 ) {
                                     GoogleHeroMetricLine(
                                         icon = Icons.Rounded.Umbrella,
                                         label = "Chuva: ${weatherSnapshot.rainProbabilityNow}%",
-                                        tint = Color(0xFF38BDF8)
+                                        tint = rainTint
                                     )
                                     GoogleHeroMetricLine(
                                         icon = Icons.Rounded.WaterDrop,
                                         label = "Umidade: ${weatherSnapshot.humidityPercent}%",
-                                        tint = Color(0xFF60A5FA)
+                                        tint = humidityTint
                                     )
                                     val windDir = WeatherMapper.windCardinal(weatherSnapshot.windDirectionDeg)
                                     GoogleHeroMetricLine(
                                         icon = Icons.Rounded.Air,
                                         label = "Vento: ${weatherSnapshot.windSpeedKmh.roundToInt()} km/h $windDir",
-                                        tint = Color(0xFF2DD4BF)
+                                        tint = windTint
                                     )
                                 }
                             }
@@ -284,11 +313,15 @@ fun WeatherOnlySlideContent(
 
                         Spacer(modifier = Modifier.width(8.dp))
 
-                        // Right: Google Search Weather Title Block (adaptive wrapping, no abrupt cut-off)
+                        // Right: Google Search Weather Title Block (original 4-line structure with crisp spacing)
                         Column(
                             horizontalAlignment = Alignment.End,
                             modifier = Modifier.weight(1.0f)
                         ) {
+                            val compactLineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.Both
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -297,35 +330,34 @@ fun WeatherOnlySlideContent(
                                     imageVector = Icons.Rounded.LocationOn,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(if (ultraTight) 15.dp else 18.dp)
                                 )
                                 Text(
                                     text = weatherSnapshot.cityName,
                                     style = (if (tightLayout || narrowWidth) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall).copy(
                                         fontFamily = SoraFontFamily,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = if (ultraTight) 18.sp else if (tightLayout || narrowWidth) 20.sp else 26.sp,
+                                        lineHeightStyle = compactLineHeightStyle,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
                                     ),
                                     color = MaterialTheme.colorScheme.onBackground,
                                     textAlign = TextAlign.End,
-                                    maxLines = 2,
+                                    maxLines = if (ultraTight) 1 else 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
                                 text = "$weekdayOnly, $timeWithPeriod",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                style = (if (ultraTight) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium).copy(
+                                    lineHeight = if (ultraTight) 14.sp else 19.sp,
+                                    lineHeightStyle = compactLineHeightStyle,
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = statusText,
-                                style = if (tightLayout || narrowWidth) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                textAlign = TextAlign.End,
-                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             val daySummary = if (highlightedDay != null) {
@@ -333,14 +365,48 @@ fun WeatherOnlySlideContent(
                             } else {
                                 "Sensação ${weatherSnapshot.feelsLikeC.roundToInt()}°C"
                             }
-                            Text(
-                                text = daySummary,
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.End,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (ultraTight) {
+                                Text(
+                                    text = "$statusText · $daySummary",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        lineHeight = 16.sp,
+                                        lineHeightStyle = compactLineHeightStyle,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Text(
+                                    text = statusText,
+                                    style = (if (tightLayout || narrowWidth) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium).copy(
+                                        lineHeight = if (tightLayout || narrowWidth) 18.sp else 21.sp,
+                                        lineHeightStyle = compactLineHeightStyle,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = daySummary,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        lineHeight = 16.sp,
+                                        lineHeightStyle = compactLineHeightStyle,
+                                        fontFeatureSettings = "tnum",
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
@@ -354,17 +420,17 @@ fun WeatherOnlySlideContent(
                             GoogleHeroMetricLine(
                                 icon = Icons.Rounded.Umbrella,
                                 label = "Chuva ${weatherSnapshot.rainProbabilityNow}%",
-                                tint = Color(0xFF38BDF8)
+                                tint = if (sleepModeActive) Color(0xFF475569) else Color(0xFF38BDF8)
                             )
                             GoogleHeroMetricLine(
                                 icon = Icons.Rounded.WaterDrop,
                                 label = "Umidade ${weatherSnapshot.humidityPercent}%",
-                                tint = Color(0xFF60A5FA)
+                                tint = if (sleepModeActive) Color(0xFF475569) else Color(0xFF60A5FA)
                             )
                             GoogleHeroMetricLine(
                                 icon = Icons.Rounded.Air,
                                 label = "${weatherSnapshot.windSpeedKmh.roundToInt()} km/h",
-                                tint = Color(0xFF2DD4BF)
+                                tint = if (sleepModeActive) Color(0xFF475569) else Color(0xFF2DD4BF)
                             )
                         }
                     }
@@ -374,22 +440,30 @@ fun WeatherOnlySlideContent(
                     if (chartSlice.size >= 4) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = if (hideBackdrop) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                            border = if (hideBackdrop) null else BorderStroke(1.dp, LocalSmartDeckColors.current.glassBorder),
+                            color = when {
+                                hideBackdrop -> Color.Transparent
+                                sleepModeActive -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.14f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                            },
+                            border = if (hideBackdrop) null else BorderStroke(
+                                1.dp,
+                                LocalSmartDeckColors.current.glassBorder.copy(alpha = if (sleepModeActive) 0.35f else 1f)
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .testTag("weather_chart_card")
                         ) {
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 10.dp, vertical = if (ultraTight) 2.dp else if (tightLayout) 4.dp else 8.dp)
+                                    .padding(horizontal = 10.dp, vertical = if (ultraTight || tightLayout) 4.dp else 8.dp)
                             ) {
-                                val dynamicChartHeight = (maxHeight - 86.dp).coerceIn(38.dp, 146.dp)
+                                val dynamicChartHeight = (maxHeight - 96.dp).coerceIn(32.dp, 146.dp)
                                 val chartNarrow = maxWidth < 380.dp
                                 Column(
                                     modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.SpaceBetween
+                                    verticalArrangement = Arrangement.spacedBy(if (ultraTight) 2.dp else 4.dp)
                                 ) {
                                     val tabPulseTransition = rememberInfiniteTransition(label = "weather_tab_pulse")
                                     val indicatorPulseAlpha by tabPulseTransition.animateFloat(
@@ -452,7 +526,7 @@ fun WeatherOnlySlideContent(
                                                             selectedChartMode = mode
                                                             manualChartTabTick++
                                                         }
-                                                        .padding(horizontal = if (chartNarrow) 6.dp else 10.dp, vertical = 6.dp)
+                                                        .padding(horizontal = if (chartNarrow) 6.dp else 10.dp, vertical = 2.dp)
                                                         .testTag(tag),
                                                     verticalArrangement = Arrangement.Center
                                                 ) {
@@ -517,7 +591,9 @@ fun WeatherOnlySlideContent(
                                         mode = selectedChartMode,
                                         chartHeight = dynamicChartHeight,
                                         use24HourFormat = clock.use24HourFormat,
+                                        fillAvailableHeight = true,
                                         modifier = Modifier
+                                            .weight(1f)
                                             .fillMaxWidth()
                                             .testTag("weather_chart_mode_${selectedChartMode.name.lowercase()}")
                                     )
@@ -540,14 +616,15 @@ fun WeatherOnlySlideContent(
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = when {
-                                        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = if (sleepModeActive) 0.08f else 0.16f)
                                         hideBackdrop -> Color.Transparent
+                                        sleepModeActive -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.14f)
                                         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.44f)
                                     },
                                     border = when {
-                                        isSelected -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.72f))
+                                        isSelected -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (sleepModeActive) 0.35f else 0.72f))
                                         hideBackdrop -> null
-                                        else -> BorderStroke(1.dp, LocalSmartDeckColors.current.glassBorder)
+                                        else -> BorderStroke(1.dp, LocalSmartDeckColors.current.glassBorder.copy(alpha = if (sleepModeActive) 0.35f else 1f))
                                     },
                                     modifier = Modifier
                                         .weight(1f)
@@ -556,53 +633,107 @@ fun WeatherOnlySlideContent(
                                         .clickable { selectedDayIndex = idx }
                                         .testTag("weather_day_card_$idx")
                                 ) {
+                                    val dayLineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Center,
+                                        trim = LineHeightStyle.Trim.Both
+                                    )
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier.padding(
-                                            vertical = if (ultraTight) 4.dp else if (tightLayout) 6.dp else 8.dp,
+                                            vertical = if (ultraTight) 3.dp else if (tightLayout) 4.dp else 7.dp,
                                             horizontal = 3.dp
                                         ),
                                         verticalArrangement = Arrangement.spacedBy(if (ultraTight) 2.dp else 3.dp)
                                     ) {
-                                        Text(
-                                            text = d.dayLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        AnimatedWeatherIcon(
-                                            weatherCode = d.weatherCode,
-                                            isDay = true,
-                                            size = if (ultraTight) 20.dp else if (tightLayout) 24.dp else 28.dp,
-                                            animated = slide.weatherAnimated && !sleepModeActive
-                                        )
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
+                                        if (ultraTight) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = d.dayLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        lineHeight = 13.sp,
+                                                        lineHeightStyle = dayLineHeightStyle,
+                                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                    ),
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                AnimatedWeatherIcon(
+                                                    weatherCode = d.weatherCode,
+                                                    isDay = true,
+                                                    size = 16.dp,
+                                                    animated = slide.weatherAnimated && !sleepModeActive
+                                                )
+                                            }
                                             Text(
-                                                text = "${d.maxTempC.roundToInt()}°",
-                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                text = "${d.maxTempC.roundToInt()}° / ${d.minTempC.roundToInt()}°",
+                                                style = MaterialTheme.typography.labelMedium.copy(
                                                     fontFamily = OutfitFontFamily,
                                                     fontWeight = FontWeight.Bold,
-                                                    fontFeatureSettings = "tnum"
+                                                    lineHeight = 14.sp,
+                                                    lineHeightStyle = dayLineHeightStyle,
+                                                    fontFeatureSettings = "tnum",
+                                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
                                                 ),
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
+                                        } else {
                                             Text(
-                                                text = "${d.minTempC.roundToInt()}°",
+                                                text = d.dayLabel,
                                                 style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontFamily = OutfitFontFamily,
-                                                    fontFeatureSettings = "tnum"
+                                                    lineHeight = 16.sp,
+                                                    lineHeightStyle = dayLineHeightStyle,
+                                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
                                                 ),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
-                                                softWrap = false
+                                                overflow = TextOverflow.Ellipsis
                                             )
+                                            AnimatedWeatherIcon(
+                                                weatherCode = d.weatherCode,
+                                                isDay = true,
+                                                size = if (tightLayout) 22.dp else 26.dp,
+                                                animated = slide.weatherAnimated && !sleepModeActive
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${d.maxTempC.roundToInt()}°",
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontFamily = OutfitFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        lineHeight = 18.sp,
+                                                        lineHeightStyle = dayLineHeightStyle,
+                                                        fontFeatureSettings = "tnum",
+                                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Text(
+                                                    text = "${d.minTempC.roundToInt()}°",
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontFamily = OutfitFontFamily,
+                                                        lineHeight = 16.sp,
+                                                        lineHeightStyle = dayLineHeightStyle,
+                                                        fontFeatureSettings = "tnum",
+                                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -688,7 +819,7 @@ private fun CivilDefenseTickerBar(
         border = BorderStroke(1.dp, alertColor.copy(alpha = 0.72f)),
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (compact) 32.dp else 36.dp)
+            .height(if (compact) 30.dp else 34.dp)
             .testTag("civil_defense_alert_card")
     ) {
         Row(
@@ -742,18 +873,30 @@ private fun CivilDefenseTickerBar(
 @Composable
 private fun TemperatureTrendTickerBar(
     trend: TemperatureTrendInfo,
+    sleepModeActive: Boolean = false,
     compact: Boolean = false
 ) {
-    val accentColor = if (trend.isCooling) Color(0xFF38BDF8) else Color(0xFFF59E0B)
-    val icon = if (trend.isCooling) Icons.Rounded.TrendingDown else Icons.Rounded.TrendingUp
+    val accentColor = when {
+        sleepModeActive && trend.kind == WeatherAheadKind.COOLER -> Color(0xFF475569)
+        sleepModeActive && trend.kind == WeatherAheadKind.RAINY -> Color(0xFF334155)
+        sleepModeActive -> Color(0xFF9A5B13)
+        trend.kind == WeatherAheadKind.COOLER -> Color(0xFF38BDF8)
+        trend.kind == WeatherAheadKind.RAINY -> Color(0xFF60A5FA)
+        else -> Color(0xFFF59E0B)
+    }
+    val icon = when (trend.kind) {
+        WeatherAheadKind.COOLER -> Icons.Rounded.TrendingDown
+        WeatherAheadKind.RAINY -> Icons.Rounded.Umbrella
+        WeatherAheadKind.WARMER -> Icons.Rounded.TrendingUp
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = accentColor.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+        color = accentColor.copy(alpha = if (sleepModeActive) 0.10f else 0.16f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = if (sleepModeActive) 0.35f else 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (compact) 30.dp else 34.dp)
+            .height(if (compact) 28.dp else 32.dp)
             .testTag("weather_temp_trend_banner")
     ) {
         Row(

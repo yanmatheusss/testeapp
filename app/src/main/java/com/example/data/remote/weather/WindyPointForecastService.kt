@@ -80,7 +80,7 @@ class WindyPointForecastService(
             val req = Request.Builder()
                 .url(ENDPOINT_URL)
                 .header("Accept", "application/json")
-                .header("User-Agent", "SmartDeck/1.3.5 Android")
+                .header("User-Agent", "SmartDeck/1.5.1 Android")
                 .post(bodyJson.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 

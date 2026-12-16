@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -60,6 +67,9 @@ import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -141,7 +151,7 @@ fun LanServerScreen(
                     ) {
                         Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(
-                            text = "Beta 1.3.5 · Painel completo na rede",
+                            text = "Beta 1.5.1 · Painel completo na rede",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -197,39 +207,68 @@ fun LanServerScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                val qrBitmap = remember(lanServerState.webUrl) {
+                    generateQrImageBitmap(lanServerState.webUrl)
+                }
+
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "DIGITE ESTE ENDEREÇO NO NAVEGADOR DO PC OU CELULAR",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        AutoFitSingleLineText(
-                            text = lanServerState.webUrl,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontFamily = OutfitFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = MaterialTheme.colorScheme.primary,
-                            maxFontSize = 26.sp,
-                            minFontSize = 15.sp,
-                            modifier = Modifier.fillMaxWidth().testTag("lan_server_url_text")
-                        )
-                        Text(
-                            text = "IP: ${lanServerState.ipAddress.ifBlank { "127.0.0.1" }} · Porta: ${lanServerState.port}" +
-                                if (sleepModeActive) " · Modo Dormir Ativo" else "",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "DIGITE OU ESCANEIE O QR CODE NO NAVEGADOR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            AutoFitSingleLineText(
+                                text = lanServerState.webUrl,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontFamily = OutfitFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxFontSize = 26.sp,
+                                minFontSize = 15.sp,
+                                modifier = Modifier.fillMaxWidth().testTag("lan_server_url_text")
+                            )
+                            Text(
+                                text = "IP: ${lanServerState.ipAddress.ifBlank { "127.0.0.1" }} · Porta: ${lanServerState.port}" +
+                                    if (sleepModeActive) " · Modo Dormir Ativo" else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (qrBitmap != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .size(104.dp)
+                                    .testTag("lan_qr_code")
+                            ) {
+                                Image(
+                                    bitmap = qrBitmap,
+                                    contentDescription = "QR Code para abrir ${lanServerState.webUrl}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(6.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -269,6 +308,46 @@ fun LanServerScreen(
                         Text("Atualizar IP")
                     }
                 }
+
+                if (lanServerState.remoteStatusText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        modifier = Modifier.fillMaxWidth().testTag("lan_remote_status_box")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Modo Teste · Hospedagem Remota",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = lanServerState.remoteStatusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (lanServerState.remoteClientUrl.isNotBlank()) {
+                                Text(
+                                    text = "Painel remoto LAN: ${lanServerState.remoteClientUrl}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (lanServerState.remotePublicUrl.isNotBlank()) {
+                                Text(
+                                    text = "UPnP Público: ${lanServerState.remotePublicUrl}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusSuccess
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -304,13 +383,13 @@ fun LanServerScreen(
                 )
                 StepItem(
                     number = "2",
-                    title = "Abra o endereço acima no navegador",
-                    desc = "Digite ${lanServerState.webUrl} na barra de endereços. A página é simples, intuitiva e funciona no PC e no celular."
+                    title = "Escaneie o QR Code ou abra o IP no navegador",
+                    desc = "Aponte a câmera de outro celular para o QR Code acima ou digite ${lanServerState.webUrl} no navegador para abrir instantaneamente."
                 )
                 StepItem(
                     number = "3",
-                    title = "Escolha telas, satélite ao vivo e estilo sem barra",
-                    desc = "Ative Clima com Defesa Civil e Windy, Satélite Infravermelho (atualizado a cada 5 min), Relógios, Fotos sem corte, Lembretes, Notícias, opção sem barra translúcida e Cores em Movimento."
+                    title = "Escolha telas, índices do tempo, satélite e backups",
+                    desc = "Ative Clima, Índices do tempo, Defesa Civil (com gadgets exclusivos), Satélite Infravermelho animado (atualizado minuto a minuto), Perfis por horário e Backup JSON."
                 )
                 StepItem(
                     number = "4",
@@ -377,4 +456,24 @@ private fun StepItem(
             Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+private fun generateQrImageBitmap(content: String, sizePx: Int = 256): ImageBitmap? {
+    if (content.isBlank()) return null
+    return runCatching {
+        val hints = mapOf(EncodeHintType.MARGIN to 1)
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val width = matrix.width
+        val height = matrix.height
+        val pixels = IntArray(width * height)
+        for (y in 0 until height) {
+            val offset = y * width
+            for (x in 0 until width) {
+                pixels[offset + x] = if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE
+            }
+        }
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(pixels, 0, width, 0, 0, width, height)
+        bmp.asImageBitmap()
+    }.getOrNull()
 }

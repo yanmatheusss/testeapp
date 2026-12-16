@@ -18,11 +18,17 @@ import com.example.data.local.entity.NewsArticleEntity
 import com.example.data.local.prefs.DashboardLayoutStyle
 import com.example.data.local.prefs.OrientationMode
 import com.example.data.local.prefs.PanelSettings
+import com.example.data.local.prefs.ProfileScheduleEvaluator
 import com.example.data.local.prefs.ThemeMode
+import com.example.data.local.prefs.TimeProfileRule
 import com.example.data.remote.server.LanServerState
+import com.example.data.remote.weather.AlertSeverity
 import com.example.data.remote.weather.GeocodingResultDto
 import com.example.data.remote.weather.SatelliteSnapshot
 import com.example.data.remote.weather.WeatherSnapshot
+import com.example.system.AmbientLightReading
+import com.example.system.BatteryStatus
+import com.example.system.BatteryStatusMonitor
 import com.example.ui.theme.isDynamicPaletteBright
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.delay
@@ -72,6 +78,13 @@ data class ClockUiState(
 
 enum class CalendarDisplayMode { MONTHLY, WEEKLY }
 
+data class VisualAlertCue(
+    val id: String,
+    val title: String,
+    val message: String,
+    val isCivilDefense: Boolean
+)
+
 class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
 
     private val settingsDataStore = container.settingsDataStore
@@ -80,10 +93,15 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     private val calendarRepo = container.calendarRepository
     private val newsRepo = container.newsRepository
     private val lanWebServer = container.lanWebServer
+    private val ambientLightMonitor = container.ambientLightMonitor
+    private val batteryMonitor = container.batteryStatusMonitor
+    private val alertSoundPlayer = container.alertSoundPlayer
 
     private val _isForeground = MutableStateFlow(true)
     private var lastWeatherSuccessMs = 0L
     private var lastSatelliteSuccessMs = 0L
+    private val _burnInStepIndex = MutableStateFlow(0)
+    private val announcedAlertKeys = mutableSetOf<String>()
 
     private val safeHandler = CoroutineExceptionHandler { _, _ ->
         // Prevent uncaught coroutine exceptions from closing the app
@@ -152,6 +170,22 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     private val _calendarSyncMessage = MutableStateFlow<String?>(null)
     val calendarSyncMessage: StateFlow<String?> = _calendarSyncMessage.asStateFlow()
 
+    val batteryStatus: StateFlow<BatteryStatus> = batteryMonitor.status
+
+    val isPowerSavingActive: StateFlow<Boolean> = combine(
+        settings,
+        batteryStatus
+    ) { cfg, batt ->
+        BatteryStatusMonitor.isSmartBatterySaverActive(
+            status = batt,
+            enabled = cfg.batterySaverEnabled,
+            thresholdPercent = cfg.batterySaverThresholdPercent
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _discreetVisualAlertCue = MutableStateFlow<VisualAlertCue?>(null)
+    val discreetVisualAlertCue: StateFlow<VisualAlertCue?> = _discreetVisualAlertCue.asStateFlow()
+
     val isSleepModeCurrentlyActive: StateFlow<Boolean> = combine(settings, _clockState) { cfg, clock ->
         if (cfg.sleepModeManualActive) {
             true
@@ -162,8 +196,30 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    val activeProfileRule: StateFlow<TimeProfileRule?> = combine(settings, _clockState) { cfg, _ ->
+        ProfileScheduleEvaluator.resolveActiveProfile(cfg, Calendar.getInstance())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val effectiveSettings: StateFlow<PanelSettings> = combine(settings, activeProfileRule) { cfg, rule ->
+        if (rule == null) {
+            cfg
+        } else {
+            val resolvedLayout = DashboardLayoutStyle.entries.find { it.id == rule.dashboardLayout }
+                ?: cfg.dashboardLayout
+            val resolvedSlides = if (rule.enabledSlots.isNotEmpty()) {
+                val updated = cfg.slideConfigs.map { s ->
+                    s.copy(enabled = s.slot in rule.enabledSlots)
+                }
+                if (updated.any { it.enabled }) updated else cfg.slideConfigs
+            } else {
+                cfg.slideConfigs
+            }
+            cfg.copy(dashboardLayout = resolvedLayout, slideConfigs = resolvedSlides)
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, PanelSettings())
+
     val isNightModeCurrentlyActive: StateFlow<Boolean> = combine(
-        settings,
+        effectiveSettings,
         _clockState,
         isSleepModeCurrentlyActive
     ) { cfg, clock, sleepActive ->
@@ -176,17 +232,45 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val useDarkTheme: StateFlow<Boolean> = combine(
-        settings,
-        _clockState,
+    val ambientLightReading: StateFlow<AmbientLightReading> = ambientLightMonitor.reading
+
+    val ambientBrightnessOverride: StateFlow<Float?> = combine(
+        effectiveSettings,
+        ambientLightReading,
         isSleepModeCurrentlyActive
-    ) { cfg, clock, sleepActive ->
+    ) { cfg, reading, sleepActive ->
+        // Paused only while Sleep Mode is active; resumes automatically once Sleep Mode ends
+        if (cfg.autoAmbientLightingTest && !sleepActive && cfg.brightnessLevel < 0.05f) {
+            reading.recommendedBrightness
+        } else {
+            null
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val useDarkTheme: StateFlow<Boolean> = combine(
+        effectiveSettings,
+        _clockState,
+        isSleepModeCurrentlyActive,
+        _weatherState,
+        ambientLightReading
+    ) { cfg, clock, sleepActive, wState, lightReading ->
         if (sleepActive) return@combine true
+        val sensorSuggestion = if (cfg.autoAmbientLightingTest) {
+            lightReading.suggestLightTheme
+        } else {
+            null
+        }
+        val weatherSnap = (wState as? WeatherUiState.Success)?.snapshot
+            ?: (wState as? WeatherUiState.Error)?.cached
+
         when (cfg.dashboardLayout) {
-            DashboardLayoutStyle.CLARA -> false
-            DashboardLayoutStyle.ESCURA, DashboardLayoutStyle.MODERNA -> true
+            DashboardLayoutStyle.CLARA -> sensorSuggestion?.let { !it } ?: false
+            DashboardLayoutStyle.ALEGRE -> sensorSuggestion?.let { !it } ?: false
+            DashboardLayoutStyle.ESCURA, DashboardLayoutStyle.MODERNA -> sensorSuggestion?.let { !it } ?: true
+            DashboardLayoutStyle.CLIMA_INTELIGENTE -> sensorSuggestion?.let { !it } ?: !(weatherSnap?.isDay ?: true)
+            DashboardLayoutStyle.VIDRO_IPHONE -> !cfg.wallpaperIsLight
             DashboardLayoutStyle.CORES_DINAMICAS -> !isDynamicPaletteBright(cfg.dynamicBgColors)
-            DashboardLayoutStyle.MODIFICADA -> when (cfg.themeMode) {
+            DashboardLayoutStyle.MODIFICADA -> sensorSuggestion?.let { !it } ?: when (cfg.themeMode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
                 ThemeMode.AUTO -> isTimeInRangeHm(
@@ -200,8 +284,12 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     init {
+        batteryMonitor.start()
         initializeLanWebServer()
         registerNetworkMonitor()
+        observeAmbientLightSensorLifecycle()
+        startBurnInProtectionLoop()
+        observeUrgentAlertsAndCalendarSounds()
         runOpeningSplashSequence()
         startClockLoop()
         initializeWeatherAndNews()
@@ -211,6 +299,121 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
         startWeatherRefreshLoop()
         startSatelliteRefreshLoop()
         startAutoRefreshLoop()
+    }
+
+    private fun observeAmbientLightSensorLifecycle() {
+        viewModelScope.launch(safeHandler) {
+            combine(
+                settings.map { it.autoAmbientLightingTest },
+                isSleepModeCurrentlyActive,
+                _isForeground
+            ) { enabled, sleepActive, fg -> enabled && !sleepActive && fg }
+                .distinctUntilChanged()
+                .collect { shouldRun ->
+                    if (shouldRun) ambientLightMonitor.start() else ambientLightMonitor.stop()
+                }
+        }
+    }
+
+    private fun startBurnInProtectionLoop() {
+        viewModelScope.launch(safeHandler) {
+            combine(settings.map { it.burnInProtection }, _isForeground) { enabled, fg -> enabled && fg }
+                .distinctUntilChanged()
+                .collectLatest { shouldShift ->
+                    if (!shouldShift) {
+                        _burnInStepIndex.value = 0
+                        return@collectLatest
+                    }
+                    while (isActive) {
+                        delay(BURN_IN_SHIFT_INTERVAL_MS)
+                        _burnInStepIndex.value = (_burnInStepIndex.value + 1) % BURN_IN_OFFSETS.size
+                    }
+                }
+        }
+    }
+
+    private fun observeUrgentAlertsAndCalendarSounds() {
+        viewModelScope.launch(safeHandler) {
+            _weatherState.collect { wState ->
+                val snap = (wState as? WeatherUiState.Success)?.snapshot ?: return@collect
+                val urgent = snap.alerts.firstOrNull {
+                    it.isCivilDefense && (it.severity == AlertSeverity.SEVERE || it.severity == AlertSeverity.WARNING)
+                } ?: return@collect
+                val key = "cd|${urgent.title}|${urgent.startedLabel}"
+                if (announcedAlertKeys.add(key)) {
+                    val cfg = settings.value
+                    val sleepActive = isSleepModeCurrentlyActive.value
+                    alertSoundPlayer.playSoftChimeIfAllowed(
+                        sleepActive = sleepActive,
+                        masterEnabled = cfg.alertSoundsEnabled,
+                        categoryEnabled = cfg.civilDefenseSoundEnabled
+                    )
+                    if (!sleepActive) {
+                        showVisualAlertCue(
+                            VisualAlertCue(
+                                id = key,
+                                title = urgent.title,
+                                message = urgent.instruction.ifBlank { urgent.description },
+                                isCivilDefense = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch(safeHandler) {
+            _clockState
+                .map { "${it.currentHour}:${it.currentMinute}" }
+                .distinctUntilChanged()
+                .collect {
+                    val todayKey = SimpleDateKey.today()
+                    val cal = Calendar.getInstance()
+                    val nowHm = String.format(
+                        java.util.Locale.US,
+                        "%02d:%02d",
+                        cal.get(Calendar.HOUR_OF_DAY),
+                        cal.get(Calendar.MINUTE)
+                    )
+                    val due = calendarEvents.value.firstOrNull { ev ->
+                        SimpleDateKey.fromMillis(ev.dateMillis) == todayKey &&
+                            ev.startTime.trim() == nowHm
+                    } ?: return@collect
+                    val key = "cal|${due.id}|$todayKey|$nowHm"
+                    if (announcedAlertKeys.add(key)) {
+                        val cfg = settings.value
+                        val sleepActive = isSleepModeCurrentlyActive.value
+                        alertSoundPlayer.playSoftChimeIfAllowed(
+                            sleepActive = sleepActive,
+                            masterEnabled = cfg.alertSoundsEnabled,
+                            categoryEnabled = cfg.calendarSoundEnabled
+                        )
+                        if (!sleepActive) {
+                            showVisualAlertCue(
+                                VisualAlertCue(
+                                    id = key,
+                                    title = "Compromisso agora · $nowHm",
+                                    message = due.title,
+                                    isCivilDefense = false
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun showVisualAlertCue(cue: VisualAlertCue) {
+        _discreetVisualAlertCue.value = cue
+        viewModelScope.launch(safeHandler) {
+            delay(16_000L)
+            if (_discreetVisualAlertCue.value?.id == cue.id) {
+                _discreetVisualAlertCue.value = null
+            }
+        }
+    }
+
+    fun dismissVisualAlertCue() {
+        _discreetVisualAlertCue.value = null
     }
 
     fun setForegroundActive(active: Boolean) {
@@ -318,6 +521,8 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
 
     override fun onCleared() {
         super.onCleared()
+        ambientLightMonitor.stop()
+        batteryMonitor.stop()
         val cm = connectivityManager
         val cb = networkCallback
         if (cm != null && cb != null) {
@@ -341,15 +546,29 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
             combine(
                 settings.map { it.showSecondsInClock },
                 settings.map { it.use24HourFormat },
+                settings.map { it.burnInProtection },
+                _burnInStepIndex,
                 _isForeground
-            ) { showSec, use24h, fg -> Triple(showSec, use24h, fg) }
+            ) { showSec, use24h, burnIn, stepIdx, fg ->
+                listOf(showSec, use24h, burnIn, stepIdx, fg)
+            }
                 .distinctUntilChanged()
-                .collectLatest { (showSeconds, use24h, isFg) ->
+                .collectLatest { vals ->
+                    val showSeconds = vals[0] as Boolean
+                    val use24h = vals[1] as Boolean
+                    val burnIn = vals[2] as Boolean
+                    val stepIdx = vals[3] as Int
+                    val isFg = vals[4] as Boolean
                     if (!isFg) return@collectLatest
                     while (isActive) {
                         val now = System.currentTimeMillis()
                         val cal = Calendar.getInstance().apply { timeInMillis = now }
                         val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+                        val offsetPair = if (burnIn) {
+                            BURN_IN_OFFSETS[stepIdx % BURN_IN_OFFSETS.size]
+                        } else {
+                            0 to 0
+                        }
                         _clockState.value = ClockUiState(
                             timeHm = DateTimeUtils.formatClockHm(now, use24h),
                             seconds = DateTimeUtils.formatClockSeconds(now),
@@ -358,8 +577,8 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
                             currentMinute = cal.get(Calendar.MINUTE),
                             use24HourFormat = use24h,
                             periodLabel = if (use24h) "" else DateTimeUtils.formatPeriodPtBr(hour24),
-                            burnInOffsetX = 0,
-                            burnInOffsetY = 0
+                            burnInOffsetX = offsetPair.first,
+                            burnInOffsetY = offsetPair.second
                         )
                         if (showSeconds) {
                             val ms = cal.get(Calendar.MILLISECOND)
@@ -460,7 +679,12 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
             _isForeground.collectLatest { isFg ->
                 if (!isFg) return@collectLatest
                 while (isActive) {
-                    delay(SATELLITE_REFRESH_INTERVAL_MS)
+                    val delayMs = if (isPowerSavingActive.value) {
+                        SATELLITE_BATTERY_SAVER_INTERVAL_MS
+                    } else {
+                        SATELLITE_REFRESH_INTERVAL_MS
+                    }
+                    delay(delayMs)
                     if (_hasInternet.value) {
                         refreshSatellite(force = true)
                     }
@@ -474,8 +698,9 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
             _isForeground.collectLatest { isFg ->
                 if (!isFg) return@collectLatest
                 while (isActive) {
-                    val minutes = settings.value.refreshIntervalMinutes.coerceAtLeast(2)
-                    delay(minutes * 60_000L)
+                    val baseMin = settings.value.refreshIntervalMinutes.coerceAtLeast(2)
+                    val effectiveMin = if (isPowerSavingActive.value) (baseMin * 2).coerceAtMost(60) else baseMin
+                    delay(effectiveMin * 60_000L)
                     if (_hasInternet.value) {
                         refreshNewsIfDue(force = false)
                     }
@@ -723,6 +948,17 @@ class SmartDeckViewModel(private val container: AppContainer) : ViewModel() {
     companion object {
         const val WEATHER_REFRESH_INTERVAL_MS = 2 * 60_000L
         const val SATELLITE_REFRESH_INTERVAL_MS = 60_000L
+        const val SATELLITE_BATTERY_SAVER_INTERVAL_MS = 3 * 60_000L
+        const val BURN_IN_SHIFT_INTERVAL_MS = 150_000L
+        val BURN_IN_OFFSETS = listOf(
+            0 to 0,
+            2 to 1,
+            -2 to 2,
+            3 to -1,
+            -3 to -2,
+            1 to 3,
+            -1 to -3
+        )
 
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

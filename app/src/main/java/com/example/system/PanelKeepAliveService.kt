@@ -46,7 +46,7 @@ class PanelKeepAliveService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, SmartDeckApplication.CHANNEL_KEEPALIVE)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Smart Deck Beta 1.3.5 ativo")
+            .setContentTitle("Smart Deck Beta 1.5.1 ativo")
             .setContentText("Painel contínuo e servidor Web LAN em operação")
             .setOngoing(true)
             .setSilent(true)

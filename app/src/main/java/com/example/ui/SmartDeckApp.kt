@@ -25,14 +25,19 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.local.prefs.DashboardLayoutStyle
 import com.example.data.local.prefs.PanelSettings
+import com.example.ui.components.ClimaVivoSkyBackground
 import com.example.ui.screens.AnimatedOpeningSplashScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.LanServerScreen
@@ -43,6 +48,8 @@ import com.example.ui.theme.SmartDeckTheme
 import com.example.ui.theme.parseHexColorOrNull
 import com.example.ui.viewmodel.AppStartupPhase
 import com.example.ui.viewmodel.SmartDeckViewModel
+import com.example.ui.viewmodel.WeatherUiState
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -59,7 +66,7 @@ fun SmartDeckRoot(
     onRequestWriteBrightnessPermission: () -> Unit = {}
 ) {
     val startupPhase by viewModel.startupPhase.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val settings by viewModel.effectiveSettings.collectAsStateWithLifecycle()
     val useDark by viewModel.useDarkTheme.collectAsStateWithLifecycle()
     val nightActive by viewModel.isNightModeCurrentlyActive.collectAsStateWithLifecycle()
     val sleepActive by viewModel.isSleepModeCurrentlyActive.collectAsStateWithLifecycle()
@@ -70,6 +77,9 @@ fun SmartDeckRoot(
     val newsArticles by viewModel.newsArticles.collectAsStateWithLifecycle()
     val newsRotationIndex by viewModel.newsRotationIndex.collectAsStateWithLifecycle()
     val lanServerState by viewModel.lanServerState.collectAsStateWithLifecycle()
+    val batteryStatus by viewModel.batteryStatus.collectAsStateWithLifecycle()
+    val isPowerSavingActive by viewModel.isPowerSavingActive.collectAsStateWithLifecycle()
+    val discreetVisualAlertCue by viewModel.discreetVisualAlertCue.collectAsStateWithLifecycle()
 
     val accentPalette = AccentPalette.fromId(settings.accentPaletteId)
 
@@ -79,7 +89,9 @@ fun SmartDeckRoot(
         sleepModeActive = sleepActive,
         layoutStyle = settings.dashboardLayout,
         accentPalette = accentPalette,
-        dynamicBgColors = settings.dynamicBgColors
+        dynamicBgColors = settings.dynamicBgColors,
+        wallpaperAccentHex = settings.wallpaperDominantHex,
+        wallpaperIsLight = settings.wallpaperIsLight
     ) {
         when (startupPhase) {
             AppStartupPhase.SPLASH_BOOT -> {
@@ -137,6 +149,11 @@ fun SmartDeckRoot(
                 val extraColors = LocalSmartDeckColors.current
                 val bgColor = MaterialTheme.colorScheme.background
                 val isDashboard = currentRoute == SmartDeckRoutes.ROUTE_DASHBOARD
+                val activeWeather = (weatherState as? WeatherUiState.Success)?.snapshot
+                    ?: (weatherState as? WeatherUiState.Error)?.cached
+                val wallpaperFile = remember(settings.wallpaperPhotoPath) {
+                    settings.wallpaperPhotoPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                }
 
                 Box(
                     modifier = Modifier
@@ -145,6 +162,8 @@ fun SmartDeckRoot(
                         .drawBehind {
                             if (settings.dashboardLayout != DashboardLayoutStyle.ESCURA &&
                                 settings.dashboardLayout != DashboardLayoutStyle.CORES_DINAMICAS &&
+                                settings.dashboardLayout != DashboardLayoutStyle.CLIMA_INTELIGENTE &&
+                                settings.dashboardLayout != DashboardLayoutStyle.VIDRO_IPHONE &&
                                 !sleepActive
                             ) {
                                 drawRect(
@@ -160,8 +179,35 @@ fun SmartDeckRoot(
                     if (settings.dashboardLayout == DashboardLayoutStyle.CORES_DINAMICAS && !sleepActive) {
                         MovingColorsBackground(
                             hexColors = settings.dynamicBgColors,
-                            speedMode = if (nightActive) "lenta" else settings.dynamicBgSpeed,
+                            speedMode = if (nightActive) "lenta" else settings.dynamicBgColors.let { settings.dynamicBgSpeed },
                             modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (settings.dashboardLayout == DashboardLayoutStyle.CLIMA_INTELIGENTE && !sleepActive) {
+                        ClimaVivoSkyBackground(
+                            weatherCode = activeWeather?.weatherCode ?: 1,
+                            isDay = activeWeather?.isDay ?: true,
+                            sleepModeActive = false,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (settings.dashboardLayout == DashboardLayoutStyle.VIDRO_IPHONE && !sleepActive && wallpaperFile != null) {
+                        val context = LocalContext.current
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(wallpaperFile)
+                                .size(1920, 1080)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = "Plano de fundo do painel",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    if (settings.wallpaperIsLight) Color.White.copy(alpha = 0.12f)
+                                    else Color.Black.copy(alpha = 0.24f)
+                                )
                         )
                     }
 
@@ -199,7 +245,11 @@ fun SmartDeckRoot(
                                         onSetTouchLock = viewModel::setTouchLock,
                                         onUpdateSatellitePrefs = { styleId, z ->
                                             viewModel.updateSatellitePreferences(mapStyle = styleId, zoomLevel = z)
-                                        }
+                                        },
+                                        batteryStatus = batteryStatus,
+                                        isPowerSavingActive = isPowerSavingActive,
+                                        discreetVisualAlertCue = discreetVisualAlertCue,
+                                        onDismissVisualAlertCue = viewModel::dismissVisualAlertCue
                                     )
                                 }
 
@@ -215,6 +265,14 @@ fun SmartDeckRoot(
                                 }
                             }
                         }
+                    }
+
+                    if (sleepActive) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.28f))
+                        )
                     }
                 }
             }

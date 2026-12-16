@@ -12,7 +12,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,12 +29,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,7 +42,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +50,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -66,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.key
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
@@ -78,32 +75,25 @@ import com.example.data.remote.weather.SatelliteTileMath
 import com.example.data.remote.weather.WeatherSnapshot
 import com.example.ui.components.LocalHideContentBackdrop
 import com.example.ui.components.SmartGlassCard
-import com.example.ui.theme.LocalSmartDeckColors
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.viewmodel.ClockUiState
 import com.example.ui.viewmodel.SatelliteUiState
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-private enum class SatelliteWindowRange(val id: String, val label: String, val spanMs: Long) {
-    H1("1h", "1h", 90L * 60_000L),
-    H6("6h", "6h", 6L * 3_600_000L),
-    H24("24h", "24h", 24L * 3_600_000L)
-}
-
 /**
- * Native Jetpack Compose Animated Infrared Satellite Map:
- * - Zero WebView: renders crisp georeferenced XYZ tiles directly in Compose.
- * - 3-layer stack matching the user's dark-gray Infrared reference:
- *     1) Esri World Dark Gray Base (muted charcoal terrain)
- *     2) SSEC RealEarth GOES-East / Global IR timestamped cloud frames (double-buffered for zero-flicker animation)
- *     3) Esri World Dark Gray Reference (city names, highways & borders sharp ABOVE clouds)
- * - Exact-center pulsing blue pin, interactive Play/Pause, 1h/6h/24h range filter,
- *   live moving timestamp pill ("14:13 · há 41 min"), and 1-minute auto-sync.
+ * Lightweight, strictly read-only Native Jetpack Compose Animated Infrared Satellite Map:
+ * - No user-clickable controls on the display screen; configured solely via Web LAN panel.
+ * - Zoom fixed at 7x by default for broad regional + city cloud visibility with minimal tile load.
+ * - Auto-loops real GOES-19 / GOES-16 / Global IR / Mesonet captures with live timestamp pill.
+ * - Deeply dims map layers and HUD when Sleep Mode is active.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -116,9 +106,9 @@ fun SatelliteLiveSlideContent(
     compactHeight: Boolean,
     modifier: Modifier = Modifier,
     mapStyle: String = SatelliteMapStyle.INFRA.id,
-    zoomLevel: Int = 10,
+    zoomLevel: Int = 7,
     windyModel: String = "gfs",
-    frameCycleIntervalMs: Long = 850L,
+    frameCycleIntervalMs: Long = 550L,
     onSelectMapStyle: (String) -> Unit = {},
     onSelectZoomLevel: (Int) -> Unit = {}
 ) {
@@ -128,45 +118,34 @@ fun SatelliteLiveSlideContent(
         else -> null
     }
     val hideBackdrop = LocalHideContentBackdrop.current
-    var activeStyle by remember(mapStyle) { mutableStateOf(SatelliteTileMath.normalizeOverlay(mapStyle)) }
-    var activeZoom by remember(zoomLevel) { mutableIntStateOf(zoomLevel.coerceIn(4, 13)) }
-    var selectedRange by remember { mutableStateOf(SatelliteWindowRange.H1) }
-    var isPlaying by remember(slide.weatherAnimated) { mutableStateOf(slide.weatherAnimated) }
+    val activeStyle = remember(mapStyle, snapshot?.overlay) {
+        SatelliteTileMath.normalizeOverlay(snapshot?.overlay ?: mapStyle)
+    }
+    val activeZoom = remember(zoomLevel, snapshot?.zoom) {
+        (snapshot?.zoom ?: zoomLevel).coerceIn(4, 13)
+    }
+    val isPlaying = !sleepModeActive
 
     val allFrames = snapshot?.frames.orEmpty()
-    val filteredFrames = remember(allFrames, selectedRange) {
+    val loopFrames = remember(allFrames) {
         if (allFrames.isEmpty()) {
             emptyList()
         } else {
             val newestMs = allFrames.maxOf { it.timestampMs }
-            val cutoff = newestMs - selectedRange.spanMs
-            val inWindow = allFrames.filter { it.timestampMs >= cutoff }
-            when (selectedRange) {
-                SatelliteWindowRange.H1 -> {
-                    if (inWindow.size >= 4) inWindow else allFrames.takeLast(minOf(6, allFrames.size))
-                }
-                SatelliteWindowRange.H6 -> {
-                    if (inWindow.size >= 4) inWindow else allFrames.takeLast(minOf(12, allFrames.size))
-                }
-                SatelliteWindowRange.H24 -> allFrames
-            }
+            val recentWindow = allFrames.filter { it.timestampMs >= newestMs - 2L * 3_600_000L }
+            if (recentWindow.size >= 4) recentWindow.takeLast(12) else allFrames.takeLast(minOf(12, allFrames.size))
         }
     }
 
-    var selectedFrameIdx by remember(filteredFrames.size, snapshot?.fetchedAtMillis, selectedRange) {
-        mutableIntStateOf(0)
-    }
-    var previousFrameIdx by remember(filteredFrames.size, snapshot?.fetchedAtMillis, selectedRange) {
-        mutableIntStateOf(0)
-    }
+    var selectedFrameIdx by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(filteredFrames.size, isPlaying, sleepModeActive, frameCycleIntervalMs) {
-        if (filteredFrames.size > 1 && isPlaying && !sleepModeActive && frameCycleIntervalMs > 0L) {
+    LaunchedEffect(loopFrames.size, isPlaying, frameCycleIntervalMs) {
+        if (loopFrames.size > 1 && isPlaying && frameCycleIntervalMs > 0L) {
             while (true) {
-                val isLast = selectedFrameIdx >= filteredFrames.size - 1
-                delay(if (isLast) (frameCycleIntervalMs + 700L) else frameCycleIntervalMs)
-                previousFrameIdx = selectedFrameIdx
-                selectedFrameIdx = (selectedFrameIdx + 1) % filteredFrames.size
+                val safeCurr = selectedFrameIdx % loopFrames.size
+                val isLast = safeCurr >= loopFrames.size - 1
+                delay(if (isLast) (frameCycleIntervalMs + 650L) else frameCycleIntervalMs)
+                selectedFrameIdx = (selectedFrameIdx + 1) % loopFrames.size
             }
         }
     }
@@ -174,13 +153,11 @@ fun SatelliteLiveSlideContent(
     val effectiveLat = snapshot?.latitude ?: weatherSnapshot?.latitude ?: -23.5505
     val effectiveLon = snapshot?.longitude ?: weatherSnapshot?.longitude ?: -46.6333
     val effectiveCity = snapshot?.cityName ?: weatherSnapshot?.cityName ?: "São Paulo"
-    val maxSatZoom = snapshot?.maxSatZoom ?: 8
+    val maxSatZoom = snapshot?.maxSatZoom ?: 7
     val productId = snapshot?.productId ?: SatelliteTileMath.candidateProductsFor(activeStyle, effectiveLat, effectiveLon).first()
 
-    val safeFrameIdx = if (filteredFrames.isEmpty()) 0 else selectedFrameIdx.coerceIn(0, filteredFrames.lastIndex)
-    val safePrevIdx = if (filteredFrames.isEmpty()) 0 else previousFrameIdx.coerceIn(0, filteredFrames.lastIndex)
-    val activeFrame: SatelliteFrame? = filteredFrames.getOrNull(safeFrameIdx)
-    val previousFrame: SatelliteFrame? = filteredFrames.getOrNull(safePrevIdx)
+    val safeFrameIdx = if (loopFrames.isEmpty()) 0 else selectedFrameIdx.mod(loopFrames.size)
+    val activeFrame: SatelliteFrame? = loopFrames.getOrNull(safeFrameIdx)
 
     val cloudPct = snapshot?.currentCloudCoverPercent ?: weatherSnapshot?.cloudCoverPercent
     val frameTimeLabel = remember(activeFrame?.timestampMs, clock.use24HourFormat) {
@@ -217,6 +194,17 @@ fun SatelliteLiveSlideContent(
         }
     }
 
+    val headerAccent = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFF38BDF8)
+    val badgeBg = if (sleepModeActive) Color(0xFF1F1409) else Color(0xFFEA580C).copy(alpha = 0.22f)
+    val badgeTextColor = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFDBA74)
+    val hudContainerColor = if (sleepModeActive) {
+        Color(0xFF030508).copy(alpha = 0.90f)
+    } else if (hideBackdrop) {
+        Color(0xFF0F172A).copy(alpha = 0.56f)
+    } else {
+        Color(0xFF0F172A).copy(alpha = 0.80f)
+    }
+
     SmartGlassCard(modifier = modifier.fillMaxSize().testTag("satellite_live_slide")) {
         if (snapshot != null || weatherSnapshot != null || satelliteState !is SatelliteUiState.Loading) {
             val clockLabel = remember(clock.use24HourFormat, clock.timeHm, clock.periodLabel) {
@@ -235,7 +223,7 @@ fun SatelliteLiveSlideContent(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 8.dp)
             ) {
-                // Header: Title + City + Layer Switcher + Zoom + Live Clock
+                // Lightweight Read-Only Header: Title + City + Fixed Status Badge + Clock
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -249,7 +237,7 @@ fun SatelliteLiveSlideContent(
                         Icon(
                             imageVector = Icons.Rounded.SatelliteAlt,
                             contentDescription = "Satélite Infravermelho",
-                            tint = Color(0xFF38BDF8),
+                            tint = headerAccent,
                             modifier = Modifier.size(if (compactHeight) 20.dp else 24.dp)
                         )
                         Column {
@@ -259,7 +247,7 @@ fun SatelliteLiveSlideContent(
                             ) {
                                 Text(
                                     text = if (activeStyle == SatelliteMapStyle.IR_MONO.id) {
-                                        "Satélite Nuvens IR"
+                                        "Satélite · Nuvens IR"
                                     } else {
                                         "Satélite · Infra (INF)"
                                     },
@@ -267,36 +255,42 @@ fun SatelliteLiveSlideContent(
                                         fontFamily = SoraFontFamily,
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = if (sleepModeActive) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.align(Alignment.CenterVertically)
                                 )
                                 Surface(
                                     shape = CircleShape,
-                                    color = Color(0xFFEA580C).copy(alpha = 0.22f),
-                                    border = BorderStroke(1.dp, Color(0xFFFB923C).copy(alpha = 0.65f)),
+                                    color = badgeBg,
+                                    border = BorderStroke(1.dp, badgeTextColor.copy(alpha = 0.55f)),
                                     modifier = Modifier.align(Alignment.CenterVertically)
                                 ) {
                                     Text(
-                                        text = if (isPlaying && !sleepModeActive) "INFRA · 1 MIN" else "PAUSADO",
+                                        text = when {
+                                            sleepModeActive -> "MODO NOTURNO · ${activeZoom}x"
+                                            isPlaying -> "INFRA · AO VIVO · ${activeZoom}x"
+                                            else -> "AO VIVO · ${activeZoom}x"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFFFDBA74),
+                                        color = badgeTextColor,
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }
-                            val syncSuffix = lastSyncLabel?.let { " · Sync $it" }.orEmpty()
+                            val syncSuffix = lastSyncLabel?.let { " · Sync $it (1 min)" } ?: " · Atualiza 1 min"
                             val satShort = when {
                                 productId.startsWith("G19", true) -> "GOES-19"
                                 productId.startsWith("G16", true) -> "GOES-16"
+                                productId.equals(SatelliteTileMath.RAINVIEWER_IR_PRODUCT, true) -> "RainViewer IR"
+                                productId.equals(SatelliteTileMath.MESONET_GOES_IR_PRODUCT, true) -> "GOES-East"
                                 else -> "Global IR"
                             }
                             Text(
-                                text = "$effectiveCity ($coordsLabel) · $satShort · Zoom ${activeZoom}x$syncSuffix",
+                                text = "$effectiveCity ($coordsLabel) · $satShort$syncSuffix",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -307,137 +301,45 @@ fun SatelliteLiveSlideContent(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Layer switcher (Infra colorized vs IR Mono gray clouds)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (hideBackdrop) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, LocalSmartDeckColors.current.glassBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf(
-                                    SatelliteMapStyle.INFRA.id to "Infra",
-                                    SatelliteMapStyle.IR_MONO.id to "Nuvens IR"
-                                ).forEach { (id, label) ->
-                                    val selected = activeStyle == id
-                                    Surface(
-                                        shape = RoundedCornerShape(9.dp),
-                                        color = if (selected) {
-                                            if (id == SatelliteMapStyle.INFRA.id) Color(0xFFC2410C) else MaterialTheme.colorScheme.primary
-                                        } else Color.Transparent,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .clickable {
-                                                activeStyle = id
-                                                onSelectMapStyle(id)
-                                            }
-                                            .testTag("satellite_style_$id")
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Zoom controls
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (hideBackdrop) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, LocalSmartDeckColors.current.glassBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            val next = (activeZoom - 1).coerceIn(4, 13)
-                                            activeZoom = next
-                                            onSelectZoomLevel(next)
-                                        }
-                                        .testTag("satellite_zoom_out"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.Remove, contentDescription = "Diminuir zoom", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
-                                }
-                                Text(
-                                    text = "${activeZoom}x",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            val next = (activeZoom + 1).coerceIn(4, 13)
-                                            activeZoom = next
-                                            onSelectZoomLevel(next)
-                                        }
-                                        .testTag("satellite_zoom_in"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Aumentar zoom", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-
-                        // Clock & Optional Windy Cloud/Temp readout
-                        Column(horizontalAlignment = Alignment.End) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = clockLabel,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = headerAccent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.testTag("satellite_live_timestamp")
+                        )
+                        val cloudNote = cloudPct?.let { "Nuvens $it%" }
+                        val tempVal = snapshot?.currentTempC ?: weatherSnapshot?.currentTempC
+                        val tempNote = tempVal?.let { "${it.roundToInt()}°C" }
+                        val summaryLine = listOfNotNull(cloudNote, tempNote).joinToString(" · ")
+                        if (summaryLine.isNotBlank()) {
                             Text(
-                                text = clockLabel,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontFamily = OutfitFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
+                                text = summaryLine,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.testTag("satellite_live_timestamp")
+                                overflow = TextOverflow.Ellipsis
                             )
-                            val cloudNote = cloudPct?.let { "Nuvens $it%" }
-                            val tempVal = snapshot?.currentTempC ?: weatherSnapshot?.currentTempC
-                            val tempNote = tempVal?.let { "${it.roundToInt()}°C" }
-                            val summaryLine = listOfNotNull(cloudNote, tempNote).joinToString(" · ")
-                            if (summaryLine.isNotBlank()) {
-                                Text(
-                                    text = summaryLine,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
                     }
                 }
 
-                // Native Multi-Layer Animated Satellite Map Stage
+                // Native Multi-Layer Read-Only Animated Satellite Map Stage
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF2E343D).copy(alpha = if (hideBackdrop) 0.55f else 0.94f))
+                        .background(
+                            if (sleepModeActive) Color(0xFF04060A)
+                            else Color(0xFF2E343D).copy(alpha = if (hideBackdrop) 0.55f else 0.94f)
+                        )
                         .testTag("satellite_live_map")
                 ) {
                     NativeAnimatedSatelliteMap(
@@ -452,24 +354,25 @@ fun SatelliteLiveSlideContent(
                             productId = productId,
                             isLatestFallback = true
                         ),
-                        previousFrame = previousFrame,
-                        allLoopFrames = filteredFrames,
+                        activeFrameIndex = safeFrameIdx,
+                        allLoopFrames = loopFrames,
                         sleepModeActive = sleepModeActive,
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    // Exact-center pulsing blue city pin
+                    // Exact-center pulsing city pin (subtle/dimmed in Sleep Mode)
                     val pinTransition = rememberInfiniteTransition(label = "sat_pin_pulse")
                     val pulseScale by pinTransition.animateFloat(
                         initialValue = 0.88f,
-                        targetValue = 1.48f,
+                        targetValue = 1.44f,
                         animationSpec = infiniteRepeatable(
-                            animation = tween(durationMillis = 1700, easing = FastOutSlowInEasing),
+                            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
                             repeatMode = RepeatMode.Reverse
                         ),
                         label = "sat_pin_scale"
                     )
-                    val activePulse = if (!sleepModeActive && isPlaying) pulseScale else 1.0f
+                    val activePulse = if (isPlaying) pulseScale else 1.0f
+                    val pinColor = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFF0EA5E9)
 
                     Box(
                         modifier = Modifier
@@ -482,18 +385,18 @@ fun SatelliteLiveSlideContent(
                             modifier = Modifier
                                 .size((20f * activePulse).dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF38BDF8).copy(alpha = 0.34f))
+                                .background(pinColor.copy(alpha = if (sleepModeActive) 0.22f else 0.34f))
                         )
                         Surface(
                             shape = CircleShape,
-                            color = Color(0xFF0EA5E9),
-                            border = BorderStroke(2.dp, Color.White),
-                            shadowElevation = 4.dp,
+                            color = pinColor,
+                            border = BorderStroke(2.dp, if (sleepModeActive) Color(0xFF64748B) else Color.White),
+                            shadowElevation = if (sleepModeActive) 0.dp else 4.dp,
                             modifier = Modifier.size(12.dp)
                         ) {}
                     }
 
-                    // Bottom Floating Timeline & Infra Legend Bar (Matching Reference Screenshot)
+                    // Bottom Floating Status Dock (Read-only timeline & Kelvin scale)
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -502,119 +405,66 @@ fun SatelliteLiveSlideContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        // Left + Center Player Dock
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (hideBackdrop) Color(0xFF0F172A).copy(alpha = 0.58f) else Color(0xFF0F172A).copy(alpha = 0.82f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            shape = RoundedCornerShape(14.dp),
+                            color = hudContainerColor,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = if (sleepModeActive) 0.08f else 0.16f)),
                             modifier = Modifier.weight(1f, fill = false)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                // Play / Pause Button
+                                val timeDisplay = if (snapshot?.hasLiveTimestamps == false) {
+                                    "Ao vivo · Última captura"
+                                } else {
+                                    listOfNotNull(frameTimeLabel, relativeAgeLabel).joinToString(" · ")
+                                        .ifBlank { "Sincronizando..." }
+                                }
                                 Surface(
-                                    shape = CircleShape,
-                                    color = Color(0xFF1E293B),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .clickable { isPlaying = !isPlaying }
-                                        .testTag("satellite_play_pause")
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (sleepModeActive) Color(0xFF451A03) else Color(0xFFD97706),
+                                    modifier = Modifier.testTag("satellite_active_frame_info")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (isPlaying) "Pausar animação" else "Iniciar animação",
-                                            tint = Color(0xFFF8FAFC),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                    Text(
+                                        text = timeDisplay,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum",
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (sleepModeActive) Color(0xFFFCD34D).copy(alpha = 0.72f) else Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
                                 }
 
-                                // 1h / 6h / 24h selector
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    SatelliteWindowRange.entries.forEach { range ->
-                                        val isRangeSelected = selectedRange == range
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (isRangeSelected) Color(0xFFD97706) else Color.White.copy(alpha = 0.08f),
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .clickable { selectedRange = range }
-                                                .testTag("satellite_range_${range.id}")
-                                        ) {
-                                            Text(
-                                                text = range.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (isRangeSelected) FontWeight.Bold else FontWeight.Medium,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Moving active timestamp pill + clickable frame timeline dots
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    val timeDisplay = if (snapshot?.hasLiveTimestamps == false) {
-                                        "Ao vivo · Última captura"
-                                    } else {
-                                        listOfNotNull(frameTimeLabel, relativeAgeLabel).joinToString(" · ")
-                                            .ifBlank { "Sincronizando..." }
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = Color(0xFFD97706),
-                                        modifier = Modifier.testTag("satellite_active_frame_info")
+                                if (loopFrames.size > 1) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = timeDisplay,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFeatureSettings = "tnum",
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
-
-                                    if (filteredFrames.size > 1) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            filteredFrames.forEachIndexed { idx, _ ->
-                                                val isActive = idx == safeFrameIdx
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(width = if (isActive) 16.dp else 7.dp, height = 6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            if (isActive) Color(0xFFF59E0B) else Color.White.copy(alpha = 0.35f)
-                                                        )
-                                                        .clickable {
-                                                            previousFrameIdx = safeFrameIdx
-                                                            selectedFrameIdx = idx
+                                        loopFrames.forEachIndexed { idx, _ ->
+                                            val isActive = idx == safeFrameIdx
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = if (isActive) 16.dp else 7.dp, height = 5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isActive) {
+                                                            if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFF59E0B)
+                                                        } else {
+                                                            Color.White.copy(alpha = if (sleepModeActive) 0.18f else 0.35f)
                                                         }
-                                                        .testTag("satellite_frame_dot_$idx")
-                                                )
-                                            }
+                                                    )
+                                                    .testTag("satellite_frame_dot_$idx")
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Bottom-Right Kelvin Infrared Scale Legend & Wind Metrics
                         if (!compactHeight) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(
@@ -626,8 +476,8 @@ fun SatelliteLiveSlideContent(
                                 if (cloudPct != null || frameWind != null || frameHumidity != null) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = Color(0xFF0F172A).copy(alpha = 0.76f),
-                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                                        color = hudContainerColor,
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (sleepModeActive) 0.08f else 0.14f))
                                     ) {
                                         AnimatedContent(
                                             targetState = Triple(cloudPct, frameHumidity, frameWind?.roundToInt()),
@@ -639,22 +489,23 @@ fun SatelliteLiveSlideContent(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                val textCol = if (sleepModeActive) Color(0xFF94A3B8) else Color.White
                                                 cPct?.let { pct ->
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Icon(Icons.Rounded.Cloud, contentDescription = null, tint = Color(0xFFE2E8F0), modifier = Modifier.size(13.dp))
-                                                        Text("$pct%", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                                        Icon(Icons.Rounded.Cloud, contentDescription = null, tint = textCol, modifier = Modifier.size(13.dp))
+                                                        Text("$pct%", style = MaterialTheme.typography.labelSmall, color = textCol)
                                                     }
                                                 }
                                                 humPct?.let { hum ->
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Icon(Icons.Rounded.WaterDrop, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(13.dp))
-                                                        Text("$hum%", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                                        Icon(Icons.Rounded.WaterDrop, contentDescription = null, tint = headerAccent, modifier = Modifier.size(13.dp))
+                                                        Text("$hum%", style = MaterialTheme.typography.labelSmall, color = textCol)
                                                     }
                                                 }
                                                 windInt?.let { wind ->
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Icon(Icons.Rounded.Air, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(13.dp))
-                                                        Text("$wind km/h", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                                        Icon(Icons.Rounded.Air, contentDescription = null, tint = if (sleepModeActive) Color(0xFF64748B) else Color(0xFF2DD4BF), modifier = Modifier.size(13.dp))
+                                                        Text("$wind km/h", style = MaterialTheme.typography.labelSmall, color = textCol)
                                                     }
                                                 }
                                             }
@@ -665,9 +516,11 @@ fun SatelliteLiveSlideContent(
                                 if (activeStyle == SatelliteMapStyle.INFRA.id) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = Color(0xFF0F172A).copy(alpha = 0.80f),
-                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                                        modifier = Modifier.testTag("satellite_kelvin_legend")
+                                        color = hudContainerColor,
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (sleepModeActive) 0.08f else 0.16f)),
+                                        modifier = Modifier
+                                            .alpha(if (sleepModeActive) 0.42f else 1f)
+                                            .testTag("satellite_kelvin_legend")
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -725,7 +578,7 @@ private fun NativeAnimatedSatelliteMap(
     displayZoom: Int,
     maxSatZoom: Int,
     activeFrame: SatelliteFrame,
-    previousFrame: SatelliteFrame?,
+    activeFrameIndex: Int,
     allLoopFrames: List<SatelliteFrame>,
     sleepModeActive: Boolean,
     modifier: Modifier = Modifier
@@ -733,7 +586,7 @@ private fun NativeAnimatedSatelliteMap(
     val context = LocalContext.current
     val density = LocalDensity.current
     val safeDisplayZoom = displayZoom.coerceIn(4, 13)
-    val satZoom = safeDisplayZoom.coerceAtMost(maxSatZoom.coerceIn(6, 8))
+    val satZoom = safeDisplayZoom.coerceAtMost(maxSatZoom.coerceIn(4, 7))
     val satScale = 1 shl (safeDisplayZoom - satZoom)
 
     val (baseCx, baseCy) = remember(latitude, longitude, safeDisplayZoom) {
@@ -741,6 +594,22 @@ private fun NativeAnimatedSatelliteMap(
     }
     val (satCx, satCy) = remember(latitude, longitude, satZoom) {
         SatelliteTileMath.exactMercatorTileCoords(latitude, longitude, satZoom)
+    }
+
+    // Darken satellite tiles significantly when Sleep Mode is active so the bedroom stays dark
+    val tileSleepFilter = remember(sleepModeActive) {
+        if (sleepModeActive) {
+            ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        0.32f, 0f, 0f, 0f, 0f,
+                        0f, 0.28f, 0f, 0f, 0f,
+                        0f, 0f, 0.24f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        } else null
     }
 
     BoxWithConstraints(modifier = modifier.clip(RoundedCornerShape(16.dp))) {
@@ -761,35 +630,53 @@ private fun NativeAnimatedSatelliteMap(
         val minSatTy = floor(satCy - (viewH / 2f) / satTilePx).toInt().coerceIn(0, satTileCount - 1)
         val maxSatTy = (ceil(satCy + (viewH / 2f) / satTilePx).toInt() - 1).coerceIn(0, satTileCount - 1)
 
-        // Pre-warm every frame in the visible satellite grid so playback never flickers
+        // Pre-warm visible loop tiles frame-by-frame in bounded batches into memory/disk cache so frames animate seamlessly
         LaunchedEffect(allLoopFrames, minSatTx, maxSatTx, minSatTy, maxSatTy, satZoom) {
             if (allLoopFrames.isEmpty()) return@LaunchedEffect
             val loader = Coil.imageLoader(context)
-            allLoopFrames.forEach { frame ->
-                for (tx in minSatTx..maxSatTx) {
-                    for (ty in minSatTy..maxSatTy) {
-                        val url = SatelliteTileMath.satelliteTileUrl(
-                            productId = frame.productId,
-                            dateYmd = frame.dateYmd,
-                            timeHms = frame.timeHms,
-                            zoom = satZoom,
-                            tileX = tx,
-                            tileY = ty,
-                            isLatestFallback = frame.isLatestFallback
-                        )
-                        loader.enqueue(
-                            ImageRequest.Builder(context)
-                                .data(url)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .build()
-                        )
+            val orderedFrames = allLoopFrames
+            orderedFrames.forEach { frame ->
+                val urls = buildList {
+                    for (tx in minSatTx..maxSatTx) {
+                        for (ty in minSatTy..maxSatTy) {
+                            add(
+                                SatelliteTileMath.satelliteTileUrl(
+                                    productId = frame.productId,
+                                    dateYmd = frame.dateYmd,
+                                    timeHms = frame.timeHms,
+                                    zoom = satZoom,
+                                    tileX = tx,
+                                    tileY = ty,
+                                    isLatestFallback = frame.isLatestFallback,
+                                    isMesonetFallback = frame.isMesonetFallback,
+                                    rainViewerHost = frame.rainViewerHost,
+                                    rainViewerPath = frame.rainViewerPath
+                                )
+                            )
+                        }
                     }
+                }
+                coroutineScope {
+                    urls.map { url ->
+                        async {
+                            runCatching {
+                                loader.execute(
+                                    ImageRequest.Builder(context)
+                                        .data(url)
+                                        .memoryCacheKey(url)
+                                        .diskCacheKey(url)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .build()
+                                )
+                            }
+                        }
+                    }.awaitAll()
                 }
             }
         }
 
-        // Layer 1: Muted Gray Earth Base Map (Esri World Dark Gray Base)
+        // Layer 1: Muted Gray Earth Base Map
         val baseTileSizeDp = 256.dp
         for (tx in minBaseTx..maxBaseTx) {
             for (ty in minBaseTy..maxBaseTy) {
@@ -799,11 +686,14 @@ private fun NativeAnimatedSatelliteMap(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(tileUrl)
+                        .memoryCacheKey(tileUrl)
+                        .diskCacheKey(tileUrl)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.FillBounds,
+                    colorFilter = tileSleepFilter,
                     modifier = Modifier
                         .offset { IntOffset(offsetX, offsetY) }
                         .size(baseTileSizeDp + 1.dp)
@@ -811,46 +701,35 @@ private fun NativeAnimatedSatelliteMap(
             }
         }
 
-        // Layer 2: Double-Buffered Animated SSEC RealEarth Infrared Satellite Clouds
-        val cloudAlpha = if (sleepModeActive) 0.56f else 0.78f
+        // Layer 2: Pre-stacked Infrared Cloud Frames for zero-stall instant GPU frame switching
+        val cloudAlpha = if (sleepModeActive) 0.42f else 0.88f
         val satTileSizeDp = with(density) { satTilePx.toDp() } + 1.dp
-
-        if (previousFrame != null && (previousFrame.dateYmd != activeFrame.dateYmd || previousFrame.timeHms != activeFrame.timeHms)) {
-            SatelliteTileGridLayer(
-                frame = previousFrame,
-                satZoom = satZoom,
-                satCx = satCx,
-                satCy = satCy,
-                viewW = viewW,
-                viewH = viewH,
-                satTilePx = satTilePx,
-                satTileSizeDp = satTileSizeDp,
-                minTx = minSatTx,
-                maxTx = maxSatTx,
-                minTy = minSatTy,
-                maxTy = maxSatTy,
-                alpha = cloudAlpha * 0.92f
-            )
+        val renderFrames = if (allLoopFrames.isNotEmpty()) allLoopFrames else listOf(activeFrame)
+        renderFrames.forEachIndexed { idx, frame ->
+            val frameKey = "${frame.productId}_${frame.dateYmd}_${frame.timeHms}_${frame.rainViewerPath}_$idx"
+            key(frameKey) {
+                val visibleAlpha = if (idx == activeFrameIndex.coerceIn(0, renderFrames.lastIndex)) cloudAlpha else 0f
+                SatelliteTileGridLayer(
+                    frame = frame,
+                    satZoom = satZoom,
+                    satCx = satCx,
+                    satCy = satCy,
+                    viewW = viewW,
+                    viewH = viewH,
+                    satTilePx = satTilePx,
+                    satTileSizeDp = satTileSizeDp,
+                    minTx = minSatTx,
+                    maxTx = maxSatTx,
+                    minTy = minSatTy,
+                    maxTy = maxSatTy,
+                    layerAlpha = visibleAlpha,
+                    colorFilter = tileSleepFilter
+                )
+            }
         }
 
-        SatelliteTileGridLayer(
-            frame = activeFrame,
-            satZoom = satZoom,
-            satCx = satCx,
-            satCy = satCy,
-            viewW = viewW,
-            viewH = viewH,
-            satTilePx = satTilePx,
-            satTileSizeDp = satTileSizeDp,
-            minTx = minSatTx,
-            maxTx = maxSatTx,
-            minTy = minSatTy,
-            maxTy = maxSatTy,
-            alpha = cloudAlpha
-        )
-
-        // Layer 3: Crisp City Labels, Highways & Borders Drawn ABOVE Clouds (Esri Dark Gray Reference)
-        val labelAlpha = if (sleepModeActive) 0.65f else 0.96f
+        // Layer 3: Crisp City Labels, Highways & Borders Drawn ABOVE Clouds
+        val labelAlpha = if (sleepModeActive) 0.38f else 0.94f
         for (tx in minBaseTx..maxBaseTx) {
             for (ty in minBaseTy..maxBaseTy) {
                 val offsetX = ((viewW / 2f) + (tx - baseCx) * baseTilePx).roundToInt()
@@ -859,11 +738,14 @@ private fun NativeAnimatedSatelliteMap(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(labelUrl)
+                        .memoryCacheKey(labelUrl)
+                        .diskCacheKey(labelUrl)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .build(),
                     contentDescription = null,
                     contentScale = ContentScale.FillBounds,
+                    colorFilter = tileSleepFilter,
                     modifier = Modifier
                         .offset { IntOffset(offsetX, offsetY) }
                         .size(baseTileSizeDp + 1.dp)
@@ -876,7 +758,7 @@ private fun NativeAnimatedSatelliteMap(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.38f))
+                    .background(Color.Black.copy(alpha = 0.72f))
             )
         }
     }
@@ -896,36 +778,48 @@ private fun SatelliteTileGridLayer(
     maxTx: Int,
     minTy: Int,
     maxTy: Int,
-    alpha: Float
+    layerAlpha: Float,
+    colorFilter: ColorFilter? = null
 ) {
     val context = LocalContext.current
-    for (tx in minTx..maxTx) {
-        for (ty in minTy..maxTy) {
-            val offsetX = ((viewW / 2f) + (tx - satCx) * satTilePx).roundToInt()
-            val offsetY = ((viewH / 2f) + (ty - satCy) * satTilePx).roundToInt()
-            val satUrl = SatelliteTileMath.satelliteTileUrl(
-                productId = frame.productId,
-                dateYmd = frame.dateYmd,
-                timeHms = frame.timeHms,
-                zoom = satZoom,
-                tileX = tx,
-                tileY = ty,
-                isLatestFallback = frame.isLatestFallback
-            )
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(satUrl)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .crossfade(160)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.FillBounds,
-                modifier = Modifier
-                    .offset { IntOffset(offsetX, offsetY) }
-                    .size(satTileSizeDp)
-                    .alpha(alpha)
-            )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = layerAlpha }
+    ) {
+        for (tx in minTx..maxTx) {
+            for (ty in minTy..maxTy) {
+                val offsetX = ((viewW / 2f) + (tx - satCx) * satTilePx).roundToInt()
+                val offsetY = ((viewH / 2f) + (ty - satCy) * satTilePx).roundToInt()
+                val satUrl = SatelliteTileMath.satelliteTileUrl(
+                    productId = frame.productId,
+                    dateYmd = frame.dateYmd,
+                    timeHms = frame.timeHms,
+                    zoom = satZoom,
+                    tileX = tx,
+                    tileY = ty,
+                    isLatestFallback = frame.isLatestFallback,
+                    isMesonetFallback = frame.isMesonetFallback,
+                    rainViewerHost = frame.rainViewerHost,
+                    rainViewerPath = frame.rainViewerPath
+                )
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(satUrl)
+                        .memoryCacheKey(satUrl)
+                        .diskCacheKey(satUrl)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    colorFilter = colorFilter,
+                    modifier = Modifier
+                        .offset { IntOffset(offsetX, offsetY) }
+                        .size(satTileSizeDp)
+                )
+            }
         }
     }
 }

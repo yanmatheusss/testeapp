@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -38,6 +39,8 @@ import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -45,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.DateTimeUtils
 import com.example.data.remote.weather.HourlyForecastPoint
+import com.example.ui.theme.LocalSmartDeckColors
 import com.example.ui.theme.OutfitFontFamily
 import kotlin.math.roundToInt
 
@@ -78,13 +82,22 @@ fun WeatherHourlyChart(
     mode: WeatherChartMode,
     modifier: Modifier = Modifier,
     chartHeight: Dp = 92.dp,
-    use24HourFormat: Boolean = true
+    use24HourFormat: Boolean = true,
+    fillAvailableHeight: Boolean = false
 ) {
     if (points.size < 2) return
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val hasBoundedHeight = fillAvailableHeight && constraints.hasBoundedHeight
+        val availableHeight = maxHeight
+        val showSecondaryRainLabel = if (hasBoundedHeight) {
+            availableHeight >= 108.dp
+        } else {
+            chartHeight >= 60.dp
+        }
+        val tightVerticalPadding = hasBoundedHeight && availableHeight < 96.dp
         val narrow = maxWidth < 360.dp
         val stepDenominator = if (narrow) 4 else 6
         val indices = (0..stepDenominator).map { step ->
@@ -93,6 +106,7 @@ fun WeatherHourlyChart(
 
         AnimatedContent(
             targetState = mode,
+            modifier = if (hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             transitionSpec = {
                 (fadeIn(tween(950, easing = ChartSlowSilkyEasing)) +
                     slideInHorizontally(tween(950, easing = ChartSlowSilkyEasing)) { it / 12 } +
@@ -139,9 +153,18 @@ fun WeatherHourlyChart(
                     WeatherChartMode.WIND -> 5.0
                 }
             )
-            val lineColor = activeMode.accentColor
+            val isDimmed = LocalSmartDeckColors.current.isNightDimmed
+            val lineColor = if (isDimmed) {
+                when (activeMode) {
+                    WeatherChartMode.TEMPERATURE -> Color(0xFFB45309)
+                    WeatherChartMode.PRECIPITATION -> Color(0xFF0369A1)
+                    WeatherChartMode.WIND -> Color(0xFF0F766E)
+                }
+            } else {
+                activeMode.accentColor
+            }
 
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = if (hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 // Top value labels aligned across key intervals
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -160,7 +183,8 @@ fun WeatherHourlyChart(
                                 style = (if (narrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall).copy(
                                     fontFamily = OutfitFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
                                 ),
                                 color = if (activeMode == WeatherChartMode.TEMPERATURE) {
                                     MaterialTheme.colorScheme.onSurface
@@ -170,11 +194,14 @@ fun WeatherHourlyChart(
                                 maxLines = 1,
                                 softWrap = false
                             )
-                            if (activeMode == WeatherChartMode.TEMPERATURE && pt.rainProbability >= 20 && chartHeight >= 52.dp) {
+                            if (activeMode == WeatherChartMode.TEMPERATURE && pt.rainProbability >= 20 && showSecondaryRainLabel) {
                                 Text(
                                     text = "${pt.rainProbability}%",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = Color(0xFF38BDF8),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = "tnum",
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
+                                    color = if (isDimmed) Color(0xFF0369A1) else Color(0xFF38BDF8),
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -183,12 +210,19 @@ fun WeatherHourlyChart(
                     }
                 }
 
-                Canvas(
-                    modifier = Modifier
+                val canvasModifier = if (hasBoundedHeight) {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(vertical = if (tightVerticalPadding) 2.dp else 4.dp)
+                } else {
+                    Modifier
                         .fillMaxWidth()
                         .height(chartHeight.coerceAtLeast(48.dp))
                         .padding(vertical = 4.dp)
-                ) {
+                }
+
+                Canvas(modifier = canvasModifier) {
                     val w = size.width
                     val h = size.height
                     val stepX = w / (points.size - 1).coerceAtLeast(1)
@@ -216,8 +250,8 @@ fun WeatherHourlyChart(
                                 drawRoundRect(
                                     brush = Brush.verticalGradient(
                                         colors = listOf(
-                                            Color(0xFF38BDF8).copy(alpha = barAlpha),
-                                            Color(0xFF0284C7).copy(alpha = barAlpha * 0.35f)
+                                            (if (isDimmed) Color(0xFF0369A1) else Color(0xFF38BDF8)).copy(alpha = barAlpha),
+                                            (if (isDimmed) Color(0xFF075985) else Color(0xFF0284C7)).copy(alpha = barAlpha * 0.35f)
                                         ),
                                         startY = h - barH,
                                         endY = h
@@ -230,10 +264,12 @@ fun WeatherHourlyChart(
                         }
                     }
 
+                    val verticalInset = (h * 0.14f).coerceIn(3.dp.toPx(), 14.dp.toPx())
+                    val usableHeight = (h - 2f * verticalInset).coerceAtLeast(4f)
                     val coords = values.mapIndexed { idx, value ->
                         val x = idx * stepX
                         val normY = ((value - minVal) / range).toFloat().coerceIn(0f, 1f)
-                        val y = h * 0.84f - normY * (h * 0.68f)
+                        val y = (h - verticalInset) - normY * usableHeight
                         Offset(x, y)
                     }
 
@@ -300,8 +336,12 @@ fun WeatherHourlyChart(
 
                 // Bottom hourly timestamps honoring 24h / 12h setting
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (tightVerticalPadding) 1.dp else 2.dp)
+                        .testTag("weather_chart_hours_row"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     indices.forEach { idx ->
                         val pt = points[idx]
@@ -313,19 +353,16 @@ fun WeatherHourlyChart(
                         val periodSuffix = if (!use24HourFormat) {
                             val h24 = pt.hourLabel.substringBefore(":").toIntOrNull()
                             if (h24 != null) {
-                                when (h24) {
-                                    in 0..4 -> "md"
-                                    in 5..11 -> "m"
-                                    in 12..17 -> "t"
-                                    else -> "n"
-                                }
+                                if (h24 < 12) "am" else "pm"
                             } else ""
                         } else ""
                         Text(
                             text = if (periodSuffix.isNotEmpty()) "$label$periodSuffix" else label,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = if (narrow) 11.sp else 12.sp,
-                                fontFeatureSettings = "tnum"
+                                lineHeight = 14.sp,
+                                fontFeatureSettings = "tnum",
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
                             ),
                             color = labelColor,
                             textAlign = TextAlign.Center,

@@ -198,7 +198,7 @@ fun AnimatedOpeningSplashScreen(
                             contentColor = MaterialTheme.colorScheme.primary
                         ) {
                             Text(
-                                text = "BETA 1.3.5",
+                                text = "BETA 1.5.1",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -285,7 +285,7 @@ fun MandatoryInternetScreen(
                 )
 
                 Text(
-                    text = "O Smart Deck Beta 1.3.5 precisa de conexão ativa com a internet para atualizar o clima com alertas e satélite ao vivo, buscar notícias locais com fotos e hospedar o painel Web LAN.",
+                    text = "O Smart Deck Beta 1.5.1 precisa de conexão ativa com a internet para atualizar o clima com alertas e satélite ao vivo, calcular os índices do tempo locais, buscar notícias com fotos e hospedar o painel Web LAN.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

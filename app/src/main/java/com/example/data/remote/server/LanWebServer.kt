@@ -5,7 +5,9 @@ import android.net.wifi.WifiManager
 import android.util.Base64
 import com.example.core.DateTimeUtils
 import com.example.core.SimpleDateKey
+import com.example.core.WallpaperPaletteAnalyzer
 import com.example.data.local.entity.CalendarEventEntity
+import com.example.data.local.prefs.BackupCityRecord
 import com.example.data.local.prefs.ClockStyle
 import com.example.data.local.prefs.DashboardLayoutStyle
 import com.example.data.local.prefs.GadgetPosition
@@ -14,6 +16,7 @@ import com.example.data.local.prefs.OrientationMode
 import com.example.data.local.prefs.PanelSettings
 import com.example.data.local.prefs.PanelSlideConfig
 import com.example.data.local.prefs.SatelliteMapStyle
+import com.example.data.local.prefs.SettingsBackupCodec
 import com.example.data.local.prefs.SettingsDataStore
 import com.example.data.local.prefs.SlideGadgetOption
 import com.example.data.local.prefs.SlideScreenType
@@ -35,9 +38,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -50,6 +57,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -72,7 +80,14 @@ data class LanServerState(
     val lastSyncMessage: String? = null,
     val webSessionConfirmed: Boolean = true,
     val requestedSlideSlot: Int? = null,
-    val slideFocusNonce: Long = 0L
+    val slideFocusNonce: Long = 0L,
+    val remotePublicUrl: String = "",
+    val remoteRelayUrl: String = "",
+    val remoteClientUrl: String = "",
+    val remoteAccessToken: String = "",
+    val remoteStatusText: String = "",
+    val remoteConnected: Boolean = false,
+    val remotePinProtected: Boolean = false
 ) {
     val webUrl: String
         get() = if (ipAddress.isNotBlank()) "http://$ipAddress:$port" else "http://127.0.0.1:$port"
@@ -83,7 +98,8 @@ class LanWebServer(
     private val settingsDataStore: SettingsDataStore,
     private val weatherRepository: WeatherRepository,
     private val calendarRepository: CalendarRepository,
-    private val newsRepository: NewsRepository
+    private val newsRepository: NewsRepository,
+    private val remoteHostingManager: RemoteHostingManager? = null
 ) {
     private val screenOptions = listOf(
         "dashboard" to "Painel Rotativo (Tela Cheia)",
@@ -97,6 +113,8 @@ class LanWebServer(
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var networkWatchJob: Job? = null
+    private var remoteSyncJob: Job? = null
+    private var remoteStateCollectJob: Job? = null
 
     @Volatile
     private var latestWeatherProvider: () -> WeatherSnapshot? = { null }
@@ -188,6 +206,58 @@ class LanWebServer(
             }
         }
 
+        remoteSyncJob?.cancel()
+        remoteStateCollectJob?.cancel()
+
+        val remoteMgr = remoteHostingManager
+        if (remoteMgr != null) {
+            remoteStateCollectJob = scope.launch(exceptionHandler) {
+                remoteMgr.state.collectLatest { rState ->
+                    val current = _state.value
+                    _state.value = current.copy(
+                        remotePublicUrl = rState.publicUrl,
+                        remoteRelayUrl = rState.relayUrl,
+                        remoteClientUrl = if (rState.enabled) "${current.webUrl}/remote-client.html" else "",
+                        remoteStatusText = if (rState.enabled) rState.statusText else "",
+                        remoteConnected = rState.connected
+                    )
+                }
+            }
+            remoteSyncJob = scope.launch(exceptionHandler) {
+                settingsDataStore.settingsFlow
+                    .map { cfg ->
+                        listOf(
+                            cfg.remoteHostingTestEnabled,
+                            cfg.remoteRelayTopic,
+                            cfg.remoteAccessToken,
+                            cfg.remoteUpnpEnabled,
+                            cfg.remotePinCode,
+                            cfg.lanServerPort
+                        )
+                    }
+                    .distinctUntilChanged()
+                    .collectLatest {
+                        val cfg = settingsDataStore.settingsFlow.first()
+                        val boundPort = serverSocket?.localPort ?: cfg.lanServerPort
+                        _state.value = _state.value.copy(
+                            remoteAccessToken = cfg.remoteAccessToken,
+                            remotePinProtected = cfg.remotePinCode.isNotBlank()
+                        )
+                        remoteMgr.syncConfig(
+                            enabled = cfg.remoteHostingTestEnabled,
+                            topic = cfg.remoteRelayTopic,
+                            token = cfg.remoteAccessToken,
+                            pinCode = cfg.remotePinCode,
+                            upnpEnabled = cfg.remoteUpnpEnabled,
+                            lanPort = boundPort,
+                            onRemoteCommand = { action, payload ->
+                                handleRemoteCommand(action, payload)
+                            }
+                        )
+                    }
+            }
+        }
+
         networkWatchJob = scope.launch(exceptionHandler) {
             while (isActive) {
                 delay(60_000L)
@@ -207,6 +277,9 @@ class LanWebServer(
     fun stop() {
         acceptJob?.cancel()
         networkWatchJob?.cancel()
+        remoteSyncJob?.cancel()
+        remoteStateCollectJob?.cancel()
+        remoteHostingManager?.stop()
         runCatching { serverSocket?.close() }
         serverSocket = null
     }
@@ -293,13 +366,100 @@ class LanWebServer(
                     sendResponse(output, 200, "text/html; charset=utf-8", html)
                 }
 
+                request.method == "GET" && path == "/remote-client.html" -> {
+                    val html = LanWebPageHtml.buildRemoteClientHtml().toByteArray(Charsets.UTF_8)
+                    sendResponse(output, 200, "text/html; charset=utf-8", html)
+                }
+
                 request.method == "GET" && path == "/api/state" -> {
                     val json = buildStateJson().toString()
                     sendResponse(output, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
 
+                request.method == "GET" && path == "/api/remote/status" -> {
+                    val cfg = settingsDataStore.settingsFlow.first()
+                    val rState = remoteHostingManager?.state?.value ?: RemoteHostingState()
+                    val resp = JSONObject()
+                        .put("ok", true)
+                        .put("enabled", cfg.remoteHostingTestEnabled)
+                        .put("connected", rState.connected)
+                        .put("upnpMapped", rState.upnpMapped)
+                        .put("publicUrl", rState.publicUrl)
+                        .put("relayUrl", rState.relayUrl)
+                        .put("clientUrl", "${_state.value.webUrl}/remote-client.html")
+                        .put("topic", cfg.remoteRelayTopic)
+                        .put("token", cfg.remoteAccessToken)
+                        .put("statusText", rState.statusText)
+                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/remote/regenerate" -> {
+                    val nextTopic = "smartdeck-${randomHex(8)}"
+                    val nextToken = randomHex(16)
+                    settingsDataStore.updateSettings { current ->
+                        current.copy(
+                            remoteRelayTopic = nextTopic,
+                            remoteAccessToken = nextToken
+                        )
+                    }
+                    recordSync("Novo token remoto gerado pela Web")
+                    val resp = JSONObject()
+                        .put("ok", true)
+                        .put("topic", nextTopic)
+                        .put("token", nextToken)
+                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "GET" && path == "/api/backup" -> {
+                    val cfg = settingsDataStore.settingsFlow.first()
+                    val cities = weatherRepository.favoriteCities.first().map {
+                        BackupCityRecord(
+                            name = it.name,
+                            region = it.region,
+                            country = it.country,
+                            latitude = it.latitude,
+                            longitude = it.longitude,
+                            isSelected = it.isSelected
+                        )
+                    }
+                    val backupJson = SettingsBackupCodec.encodeBackupJson(cfg, cities)
+                    sendResponse(output, 200, "application/json; charset=utf-8", backupJson.toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/restore" -> {
+                    val current = settingsDataStore.settingsFlow.first()
+                    val payload = SettingsBackupCodec.parseBackupPayload(request.body, current)
+                    if (payload == null) {
+                        sendResponse(
+                            output,
+                            200,
+                            "application/json; charset=utf-8",
+                            """{"ok":false,"error":"Arquivo de backup JSON inválido ou corrompido."}""".toByteArray(Charsets.UTF_8)
+                        )
+                    } else {
+                        settingsDataStore.updateSettings { prev ->
+                            payload.settings.copy(activeScreenRoute = prev.activeScreenRoute)
+                        }
+                        if (payload.cities.isNotEmpty()) {
+                            weatherRepository.replaceCitiesFromBackup(payload.cities)
+                        }
+                        weatherRefreshCallback()
+                        satelliteRefreshCallback()
+                        newsRefreshCallback()
+                        recordSync("Backup JSON restaurado pela Web")
+                        publishRemoteStateIfActive()
+                        sendResponse(
+                            output,
+                            200,
+                            "application/json; charset=utf-8",
+                            """{"ok":true,"message":"Backup restaurado com sucesso no aparelho!"}""".toByteArray(Charsets.UTF_8)
+                        )
+                    }
+                }
+
                 request.method == "POST" && path == "/api/apply" -> {
                     val resultJson = applySettingsFromWeb(request.body)
+                    publishRemoteStateIfActive()
                     sendResponse(output, 200, "application/json; charset=utf-8", resultJson.toString().toByteArray(Charsets.UTF_8))
                 }
 
@@ -315,6 +475,7 @@ class LanWebServer(
                         current.copy(sleepModeManualActive = nextState)
                     }
                     recordSync(if (nextState) "Modo Dormir ativado pela Web" else "Modo Dormir manual desativado")
+                    publishRemoteStateIfActive()
                     val resp = JSONObject()
                         .put("ok", true)
                         .put("sleepModeManualActive", nextState)
@@ -376,10 +537,54 @@ class LanWebServer(
                     sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
                 }
 
+                request.method == "POST" && path == "/api/wallpaper/upload" -> {
+                    val resp = handleWallpaperUpload(request.body)
+                    sendResponse(output, 200, "application/json; charset=utf-8", resp.toString().toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "POST" && path == "/api/wallpaper/clear" -> {
+                    val wpDir = File(context.filesDir, "wallpapers").canonicalFile
+                    val oldPath = settingsDataStore.settingsFlow.first().wallpaperPhotoPath
+                    settingsDataStore.updateSettings { current ->
+                        current.copy(
+                            wallpaperPhotoPath = "",
+                            wallpaperDominantHex = "#38BDF8",
+                            wallpaperIsLight = false
+                        )
+                    }
+                    if (oldPath.isNotBlank()) {
+                        val target = File(oldPath).canonicalFile
+                        if (target.path.startsWith(wpDir.path + File.separator) && target.exists()) {
+                            runCatching { target.delete() }
+                        }
+                    }
+                    recordSync("Foto de fundo removida pela Web")
+                    sendResponse(output, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                }
+
+                request.method == "GET" && path.startsWith("/wallpaper/") -> {
+                    val rawName = path.removePrefix("/wallpaper/")
+                    val wpDir = File(context.filesDir, "wallpapers").canonicalFile
+                    val file = File(wpDir, rawName).canonicalFile
+                    val contained = file.path.startsWith(wpDir.path + File.separator)
+                    if (contained && file.exists() && file.isFile) {
+                        val contentType = when (file.extension.lowercase(Locale.ROOT)) {
+                            "png" -> "image/png"
+                            "webp" -> "image/webp"
+                            else -> "image/jpeg"
+                        }
+                        sendResponse(output, 200, contentType, file.readBytes())
+                    } else {
+                        sendResponse(output, 404, "text/plain; charset=utf-8", ByteArray(0))
+                    }
+                }
+
                 request.method == "GET" && path.startsWith("/media/") -> {
-                    val name = path.removePrefix("/media/").replace("..", "").replace("/", "")
-                    val file = File(File(context.filesDir, "slide_media"), name)
-                    if (file.exists() && file.isFile) {
+                    val rawName = path.removePrefix("/media/")
+                    val mediaDir = File(context.filesDir, "slide_media").canonicalFile
+                    val file = File(mediaDir, rawName).canonicalFile
+                    val contained = file.path.startsWith(mediaDir.path + File.separator)
+                    if (contained && file.exists() && file.isFile) {
                         val contentType = when (file.extension.lowercase(Locale.ROOT)) {
                             "gif" -> "image/gif"
                             "png" -> "image/png"
@@ -615,11 +820,25 @@ class LanWebServer(
         val use24h = settings.use24HourFormat
 
         val root = JSONObject()
-        root.put("appVersion", "Beta 1.3.5")
+        root.put("appVersion", "Beta 1.5.1")
         root.put("serverUrl", _state.value.webUrl)
         root.put("activeScreen", settings.activeScreenRoute)
         root.put("sleepModeActiveNow", sleepStateProvider())
         root.put("windyStatus", weatherRepository.lastWindyStatusMessage ?: "")
+        val rState = remoteHostingManager?.state?.value ?: RemoteHostingState()
+        root.put(
+            "remote",
+            JSONObject()
+                .put("enabled", settings.remoteHostingTestEnabled)
+                .put("connected", rState.connected)
+                .put("upnpMapped", rState.upnpMapped)
+                .put("publicUrl", rState.publicUrl)
+                .put("relayUrl", rState.relayUrl)
+                .put("clientUrl", "${_state.value.webUrl}/remote-client.html")
+                .put("statusText", rState.statusText)
+                .put("pinProtected", settings.remotePinCode.isNotBlank())
+                .put("lockedUntilMs", rState.pinLockedUntilMs)
+        )
 
         root.put(
             "screenOptions",
@@ -735,6 +954,29 @@ class LanWebServer(
                 .put("satelliteShowRadarOverlay", settings.satelliteShowRadarOverlay)
                 .put("satelliteZoomLevel", settings.satelliteZoomLevel)
                 .put("satelliteMapStyle", settings.satelliteMapStyle)
+                .put("autoAmbientLightingTest", settings.autoAmbientLightingTest)
+                .put("wallpaperPhotoPath", settings.wallpaperPhotoPath)
+                .put(
+                    "wallpaperUrl",
+                    settings.wallpaperPhotoPath.takeIf { it.isNotBlank() }
+                        ?.let { "/wallpaper/${File(it).name}" }
+                        .orEmpty()
+                )
+                .put("wallpaperDominantHex", settings.wallpaperDominantHex)
+                .put("wallpaperIsLight", settings.wallpaperIsLight)
+                .put("remoteHostingTestEnabled", settings.remoteHostingTestEnabled)
+                .put("remoteRelayTopic", settings.remoteRelayTopic)
+                .put("remoteAccessToken", settings.remoteAccessToken)
+                .put("remoteUpnpEnabled", settings.remoteUpnpEnabled)
+                .put("remotePinCode", settings.remotePinCode)
+                .put("burnInProtection", settings.burnInProtection)
+                .put("alertSoundsEnabled", settings.alertSoundsEnabled)
+                .put("civilDefenseSoundEnabled", settings.civilDefenseSoundEnabled)
+                .put("calendarSoundEnabled", settings.calendarSoundEnabled)
+                .put("batterySaverEnabled", settings.batterySaverEnabled)
+                .put("batterySaverThresholdPercent", settings.batterySaverThresholdPercent)
+                .put("profilesEnabled", settings.profilesEnabled)
+                .put("timeProfiles", JSONArray(SettingsBackupCodec.encodeProfilesJson(settings.timeProfiles)))
                 .put("slideConfigs", slidesArr)
         )
 
@@ -745,7 +987,7 @@ class LanWebServer(
         root.put("imageFitModes", JSONArray().apply { ImageFitMode.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
         root.put("textAnimStyles", JSONArray().apply { TextAnimStyle.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
         root.put("gadgetPositions", JSONArray().apply { GadgetPosition.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
-        root.put("gadgetOptions", JSONArray().apply { SlideGadgetOption.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
+        root.put("gadgetOptions", JSONArray().apply { SlideGadgetOption.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label).put("civilDefenseOnly", it.civilDefenseOnly)) } })
         root.put("satelliteMapStyles", JSONArray().apply { SatelliteMapStyle.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
         root.put("orientationOptions", JSONArray().apply { OrientationMode.entries.forEach { put(JSONObject().put("id", it.id).put("label", it.label)) } })
 
@@ -809,12 +1051,15 @@ class LanWebServer(
             if (slidesArr != null) {
                 for (i in 0 until minOf(slidesArr.length(), PanelSettings.MAX_SLIDES)) {
                     val obj = slidesArr.optJSONObject(i) ?: continue
+                    val screenType = SlideScreenType.entries.find { it.id == obj.optString("screenType") }
+                        ?: SlideScreenType.CLOCK_WEATHER
                     val gArr = obj.optJSONArray("gadgetIds")
                     val gadgets = mutableListOf<String>()
                     if (gArr != null) {
                         for (g in 0 until minOf(gArr.length(), PanelSettings.MAX_GADGETS_PER_SLIDE)) {
                             val id = gArr.optString(g)
-                            if (SlideGadgetOption.entries.any { it.id == id } && id !in gadgets) {
+                            val opt = SlideGadgetOption.entries.find { it.id == id }
+                            if (opt != null && (!opt.civilDefenseOnly || screenType == SlideScreenType.CIVIL_DEFENSE) && id !in gadgets) {
                                 gadgets.add(id)
                             }
                         }
@@ -837,8 +1082,7 @@ class LanWebServer(
                         PanelSlideConfig(
                             slot = obj.optInt("slot", i + 1).coerceIn(1, PanelSettings.MAX_SLIDES),
                             enabled = obj.optBoolean("enabled", i == 0),
-                            screenType = SlideScreenType.entries.find { it.id == obj.optString("screenType") }
-                                ?: SlideScreenType.CLOCK_WEATHER,
+                            screenType = screenType,
                             durationSeconds = obj.optInt("durationSeconds", 60).coerceIn(10, 3600),
                             clockStyle = ClockStyle.entries.find { it.id == obj.optString("clockStyle") }
                                 ?: ClockStyle.DIGITAL_MODERN,
@@ -900,6 +1144,30 @@ class LanWebServer(
                 val nextSleepEnabled = json.optBoolean("sleepScheduleEnabled", current.sleepScheduleEnabled)
                 val nextSleepStart = json.optString("sleepStartTime", current.sleepStartTime)
                 val nextSleepEnd = json.optString("sleepEndTime", current.sleepEndTime)
+                val nextSleepManual = json.optBoolean("sleepModeManualActive", current.sleepModeManualActive)
+                // Always keep user's Auto Ambient Lighting preference intact; paused automatically while sleep is active
+                val nextAmbientLighting = json.optBoolean("autoAmbientLightingTest", current.autoAmbientLightingTest)
+
+                val nextRemoteEnabled = json.optBoolean("remoteHostingTestEnabled", current.remoteHostingTestEnabled)
+                val nextRemoteUpnp = json.optBoolean("remoteUpnpEnabled", current.remoteUpnpEnabled)
+                val nextRemoteTopic = if (nextRemoteEnabled && current.remoteRelayTopic.isBlank()) {
+                    "smartdeck-${randomHex(8)}"
+                } else {
+                    current.remoteRelayTopic
+                }
+                val nextRemoteToken = if (nextRemoteEnabled && current.remoteAccessToken.isBlank()) {
+                    randomHex(16)
+                } else {
+                    current.remoteAccessToken
+                }
+                val nextRemotePin = if (json.has("remotePinCode")) {
+                    SettingsBackupCodec.sanitizePin(json.optString("remotePinCode"))
+                } else {
+                    current.remotePinCode
+                }
+                val parsedProfiles = json.optJSONArray("timeProfiles")?.let {
+                    SettingsBackupCodec.decodeProfilesJson(it.toString())
+                } ?: current.timeProfiles
 
                 current.copy(
                     activeScreenRoute = nextScreen,
@@ -919,10 +1187,10 @@ class LanWebServer(
                     nightStartTime = json.optString("nightStartTime", nextSleepStart),
                     nightEndTime = json.optString("nightEndTime", nextSleepEnd),
                     use24HourFormat = savedUse24h,
-                    burnInProtection = false,
+                    burnInProtection = json.optBoolean("burnInProtection", current.burnInProtection),
                     slideshowAutoRotate = json.optBoolean("slideshowAutoRotate", current.slideshowAutoRotate),
                     touchLockEnabled = json.optBoolean("touchLockEnabled", current.touchLockEnabled),
-                    sleepModeManualActive = json.optBoolean("sleepModeManualActive", current.sleepModeManualActive),
+                    sleepModeManualActive = nextSleepManual,
                     sleepScheduleEnabled = nextSleepEnabled,
                     sleepStartTime = nextSleepStart,
                     sleepEndTime = nextSleepEnd,
@@ -933,6 +1201,19 @@ class LanWebServer(
                     satelliteShowRadarOverlay = nextSatRadar,
                     satelliteZoomLevel = nextSatZoom,
                     satelliteMapStyle = nextSatStyle,
+                    autoAmbientLightingTest = nextAmbientLighting,
+                    remoteHostingTestEnabled = nextRemoteEnabled,
+                    remoteRelayTopic = nextRemoteTopic,
+                    remoteAccessToken = nextRemoteToken,
+                    remoteUpnpEnabled = nextRemoteUpnp,
+                    remotePinCode = nextRemotePin,
+                    alertSoundsEnabled = json.optBoolean("alertSoundsEnabled", current.alertSoundsEnabled),
+                    civilDefenseSoundEnabled = json.optBoolean("civilDefenseSoundEnabled", current.civilDefenseSoundEnabled),
+                    calendarSoundEnabled = json.optBoolean("calendarSoundEnabled", current.calendarSoundEnabled),
+                    batterySaverEnabled = json.optBoolean("batterySaverEnabled", current.batterySaverEnabled),
+                    batterySaverThresholdPercent = json.optInt("batterySaverThresholdPercent", current.batterySaverThresholdPercent).coerceIn(5, 50),
+                    profilesEnabled = json.optBoolean("profilesEnabled", current.profilesEnabled),
+                    timeProfiles = parsedProfiles,
                     slideConfigs = if (parsedSlides.isNotEmpty()) parsedSlides else current.slideConfigs
                 )
             }
@@ -969,6 +1250,121 @@ class LanWebServer(
             }
             SimpleDateKey.today().toEpochDayStartMillis()
         }.getOrDefault(SimpleDateKey.today().toEpochDayStartMillis())
+    }
+
+    private suspend fun handleWallpaperUpload(rawBody: String): JSONObject {
+        return try {
+            val json = JSONObject(rawBody)
+            val fileName = json.optString("fileName", "wallpaper.jpg").lowercase(Locale.ROOT)
+            val base64Data = json.optString("dataBase64", "").substringAfter("base64,")
+            if (base64Data.isBlank()) {
+                return JSONObject().put("ok", false).put("error", "Arquivo vazio")
+            }
+            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+            if (bytes.size > 6 * 1024 * 1024) {
+                return JSONObject().put("ok", false).put("error", "Imagem acima de 6 MB")
+            }
+            val ext = when {
+                fileName.endsWith(".png") -> "png"
+                fileName.endsWith(".webp") -> "webp"
+                else -> "jpg"
+            }
+            val dir = File(context.filesDir, "wallpapers").apply { mkdirs() }
+            dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+
+            val outFile = File(dir, "wallpaper_${System.currentTimeMillis()}.$ext")
+            outFile.writeBytes(bytes)
+
+            val palette = WallpaperPaletteAnalyzer.analyzeFile(outFile)
+            val savedPath = outFile.absolutePath
+            settingsDataStore.updateSettings { current ->
+                current.copy(
+                    wallpaperPhotoPath = savedPath,
+                    wallpaperDominantHex = palette.dominantHex,
+                    wallpaperIsLight = palette.isLight
+                )
+            }
+            recordSync("Foto de fundo Vidro iPhone aplicada")
+            JSONObject()
+                .put("ok", true)
+                .put("wallpaperPhotoPath", savedPath)
+                .put("wallpaperUrl", "/wallpaper/${outFile.name}")
+                .put("wallpaperDominantHex", palette.dominantHex)
+                .put("wallpaperIsLight", palette.isLight)
+                .put("message", "Foto aplicada e cores adaptadas (${palette.dominantHex})!")
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.localizedMessage ?: "Falha no envio da foto")
+        }
+    }
+
+    private fun handleRemoteCommand(action: String, payload: JSONObject): JSONObject {
+        return runBlocking {
+            when (action) {
+                "get_state" -> buildStateJson().put("ok", true)
+                "sleep_toggle" -> {
+                    var next = false
+                    settingsDataStore.updateSettings { current ->
+                        next = if (payload.has("active")) payload.optBoolean("active") else !current.sleepModeManualActive
+                        current.copy(sleepModeManualActive = next)
+                    }
+                    recordSync(if (next) "Modo Dormir ativado remotamente" else "Modo Dormir desativado remotamente")
+                    publishRemoteStateIfActive()
+                    JSONObject().put("ok", true).put("sleepModeManualActive", next)
+                }
+                "touch_lock_toggle" -> {
+                    var next = false
+                    settingsDataStore.updateSettings { current ->
+                        next = if (payload.has("enabled")) payload.optBoolean("enabled") else !current.touchLockEnabled
+                        current.copy(touchLockEnabled = next)
+                    }
+                    recordSync(if (next) "Cadeado ativado remotamente" else "Cadeado desbloqueado remotamente")
+                    publishRemoteStateIfActive()
+                    JSONObject().put("ok", true).put("touchLockEnabled", next)
+                }
+                "slide_focus" -> {
+                    val slot = payload.optInt("slot", 1).coerceIn(1, PanelSettings.MAX_SLIDES)
+                    settingsDataStore.updateSettings { current ->
+                        val ensured = current.slideConfigs.map { s ->
+                            if (s.slot == slot && !s.enabled) s.copy(enabled = true) else s
+                        }
+                        current.copy(activeScreenRoute = "dashboard", slideConfigs = ensured)
+                    }
+                    _state.value = _state.value.copy(requestedSlideSlot = slot, slideFocusNonce = System.currentTimeMillis())
+                    recordSync("Tela $slot focada remotamente")
+                    publishRemoteStateIfActive()
+                    JSONObject().put("ok", true).put("slot", slot)
+                }
+                "refresh_weather" -> {
+                    weatherRefreshCallback()
+                    satelliteRefreshCallback()
+                    JSONObject().put("ok", true)
+                }
+                "refresh_news" -> {
+                    newsRefreshCallback()
+                    JSONObject().put("ok", true)
+                }
+                "apply" -> {
+                    val res = applySettingsFromWeb(payload.toString())
+                    publishRemoteStateIfActive()
+                    res
+                }
+                else -> JSONObject().put("ok", false).put("error", "Ação desconhecida")
+            }
+        }
+    }
+
+    private fun publishRemoteStateIfActive() {
+        val mgr = remoteHostingManager ?: return
+        if (!mgr.state.value.enabled) return
+        scope.launch(exceptionHandler) {
+            runCatching { mgr.publishState(buildStateJson().toString()) }
+        }
+    }
+
+    private fun randomHex(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun recordSync(msg: String) {

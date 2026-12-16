@@ -12,6 +12,8 @@ import com.example.data.remote.weather.AlertSeverity
 import com.example.data.remote.weather.DailyForecastPoint
 import com.example.data.remote.weather.GeocodingResultDto
 import com.example.data.remote.weather.HourlyForecastPoint
+import com.example.data.remote.weather.OpenMeteoAirQualityApi
+import com.example.data.remote.weather.OpenMeteoAirQualityResponse
 import com.example.data.remote.weather.OpenMeteoForecastApi
 import com.example.data.remote.weather.OpenMeteoForecastResponse
 import com.example.data.remote.weather.OpenMeteoGeocodingApi
@@ -46,7 +48,8 @@ class WeatherRepository(
     private val geocodingApi: OpenMeteoGeocodingApi,
     private val windyService: WindyPointForecastService,
     private val settingsDataStore: SettingsDataStore,
-    private val moshi: Moshi
+    private val moshi: Moshi,
+    private val airQualityApi: OpenMeteoAirQualityApi? = null
 ) {
     val favoriteCities: Flow<List<FavoriteCityEntity>> = cityDao.observeCities()
     val selectedCity: Flow<FavoriteCityEntity?> = cityDao.observeSelectedCity()
@@ -60,6 +63,9 @@ class WeatherRepository(
 
     @Volatile
     private var cachedInmetAlerts: Triple<String, Long, List<WeatherAlert>>? = null
+
+    @Volatile
+    private var cachedAirQuality: Triple<String, Long, OpenMeteoAirQualityResponse>? = null
 
     @Volatile
     var lastWindyStatusMessage: String? = null
@@ -126,7 +132,16 @@ class WeatherRepository(
                 lon = city.longitude
             )
 
-            val baseSnapshot = mapResponseToSnapshot(response, city.name, regionLabel, fetchedAt, civilDefenseAlerts)
+            val airQuality = fetchAirQualitySafe(city.latitude, city.longitude)
+
+            val baseSnapshot = mapResponseToSnapshot(
+                response = response,
+                cityName = city.name,
+                regionLabel = regionLabel,
+                updatedAtMillis = fetchedAt,
+                civilDefenseAlerts = civilDefenseAlerts,
+                airQuality = airQuality
+            )
 
             val currentSettings = settingsDataStore.settingsFlow.first()
             val secretWindy = com.example.BuildConfig.WINDY_API_KEY.trim()
@@ -197,7 +212,7 @@ class WeatherRepository(
             runCatching {
                 val req = Request.Builder()
                     .url("https://apiprevmet3.inmet.gov.br/avisos/ativos")
-                    .header("User-Agent", "SmartDeck/1.3.5 Android")
+                    .header("User-Agent", "SmartDeck/1.5.1 Android")
                     .get()
                     .build()
                 alertHttpClient.newCall(req).execute().use { resp ->
@@ -246,8 +261,12 @@ class WeatherRepository(
                     val title = obj.optString("descricao").ifBlank { "Aviso Meteorológico" }
                     val severidadeLabel = obj.optString("severidade").ifBlank { "Atenção" }
                     val inicioRaw = obj.optString("inicio").ifBlank { obj.optString("data_inicio") }
+                    val fimRaw = obj.optString("fim").ifBlank { obj.optString("data_fim") }
                     val inicioLabel = formatInmetDateLabel(inicioRaw)
-                    val fimLabel = formatInmetDateLabel(obj.optString("fim").ifBlank { obj.optString("data_fim") })
+                    val fimLabel = formatInmetDateLabel(fimRaw)
+                    val (durationDaysCount, durationDaysLabel) = computeDurationDays(inicioRaw, fimRaw)
+                    val polygonPts = extractPolygonPoints(poly)
+                    val statesLabel = obj.optString("estados").ifBlank { obj.optString("regiao") }.trim()
                     val risks = parseStringArrayText(obj.opt("riscos"))
                     val instructions = parseStringArrayText(obj.opt("instrucoes"))
 
@@ -259,7 +278,11 @@ class WeatherRepository(
                         source = "Defesa Civil / INMET",
                         startedLabel = inicioLabel,
                         expiresLabel = if (fimLabel.isNotBlank()) "Válido até $fimLabel" else "",
-                        instruction = instructions.ifBlank { "Em emergência acione a Defesa Civil (199) ou Bombeiros (193)." }
+                        instruction = instructions.ifBlank { "Em emergência acione a Defesa Civil (199) ou Bombeiros (193)." },
+                        durationDaysLabel = durationDaysLabel,
+                        durationDaysCount = durationDaysCount,
+                        affectedStatesLabel = statesLabel,
+                        polygonPoints = polygonPts
                     )
                 }
             }
@@ -268,6 +291,78 @@ class WeatherRepository(
         val finalAlerts = matched.distinctBy { it.title }.take(3)
         cachedInmetAlerts = Triple(cityKey, now, finalAlerts)
         return finalAlerts
+    }
+
+    private suspend fun fetchAirQualitySafe(lat: Double, lon: Double): OpenMeteoAirQualityResponse? {
+        val api = airQualityApi ?: return null
+        val key = String.format(Locale.US, "%.2f,%.2f", lat, lon)
+        val now = System.currentTimeMillis()
+        val cached = cachedAirQuality
+        if (cached != null && cached.first == key && (now - cached.second) < 15 * 60_000L) {
+            return cached.third
+        }
+        val fresh = runCatching { api.getAirQuality(latitude = lat, longitude = lon) }.getOrNull()
+        if (fresh != null) {
+            cachedAirQuality = Triple(key, now, fresh)
+        }
+        return fresh ?: cached?.takeIf { it.first == key }?.third
+    }
+
+    private fun parseInmetTimestampMs(raw: String): Long? {
+        val clean = raw.trim()
+        if (clean.isBlank()) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm",
+            "dd/MM/yyyy HH:mm:ss",
+            "dd/MM/yyyy HH:mm"
+        )
+        val normalized = clean.take(19)
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply { isLenient = true }.parse(normalized)
+            }.getOrNull()
+            if (parsed != null) return parsed.time
+        }
+        return null
+    }
+
+    private fun computeDurationDays(startRaw: String, endRaw: String): Pair<Int, String> {
+        val startMs = parseInmetTimestampMs(startRaw) ?: return 1 to "1 dia"
+        val endMs = parseInmetTimestampMs(endRaw) ?: return 1 to "1 dia"
+        val diffMs = (endMs - startMs).coerceAtLeast(3_600_000L)
+        val hours = (diffMs / 3_600_000L).toInt().coerceAtLeast(1)
+        val days = kotlin.math.ceil(hours / 24.0).toInt().coerceAtLeast(1)
+        val label = when {
+            hours < 24 -> "1 dia (${hours}h)"
+            days == 1 -> "1 dia (24h)"
+            else -> "$days dias (${hours}h)"
+        }
+        return days to label
+    }
+
+    private fun extractPolygonPoints(polyRaw: String): List<Pair<Double, Double>> {
+        if (polyRaw.isBlank()) return emptyList()
+        return runCatching {
+            val coords = mutableListOf<Pair<Double, Double>>()
+            val arr = JSONArray(polyRaw)
+            val ring = if (arr.length() > 0 && arr.opt(0) is JSONArray && (arr.optJSONArray(0)?.opt(0) is JSONArray)) {
+                arr.optJSONArray(0) ?: return emptyList()
+            } else arr
+            for (i in 0 until ring.length()) {
+                val pt = ring.optJSONArray(i) ?: continue
+                if (pt.length() >= 2) {
+                    val pLon = pt.optDouble(0)
+                    val pLat = pt.optDouble(1)
+                    if (!pLon.isNaN() && !pLat.isNaN()) {
+                        coords.add(pLat to pLon)
+                    }
+                }
+            }
+            coords
+        }.getOrDefault(emptyList())
     }
 
     private fun formatInmetDateLabel(raw: String): String {
@@ -398,6 +493,27 @@ class WeatherRepository(
         cachedInmetAlerts = null
     }
 
+    suspend fun replaceCitiesFromBackup(records: List<com.example.data.local.prefs.BackupCityRecord>) {
+        if (records.isEmpty()) return
+        val existing = cityDao.observeCities().first()
+        existing.forEach { cityDao.deleteCity(it) }
+        val hasSelected = records.any { it.isSelected }
+        records.forEachIndexed { idx, rec ->
+            cityDao.insertCity(
+                FavoriteCityEntity(
+                    name = rec.name,
+                    region = rec.region,
+                    country = rec.country,
+                    latitude = rec.latitude,
+                    longitude = rec.longitude,
+                    isSelected = if (hasSelected) rec.isSelected else idx == 0
+                )
+            )
+        }
+        cachedInmetAlerts = null
+        cachedAirQuality = null
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun detectCurrentLocationCity(): Result<FavoriteCityEntity> = withContext(Dispatchers.IO) {
         runCatching {
@@ -458,7 +574,8 @@ class WeatherRepository(
         cityName: String,
         regionLabel: String,
         updatedAtMillis: Long = System.currentTimeMillis(),
-        civilDefenseAlerts: List<WeatherAlert> = emptyList()
+        civilDefenseAlerts: List<WeatherAlert> = emptyList(),
+        airQuality: OpenMeteoAirQualityResponse? = cachedAirQuality?.third
     ): WeatherSnapshot {
         val current = response.current
         val hourly = response.hourly
@@ -498,11 +615,11 @@ class WeatherRepository(
             )
         }
 
-        val currentUv = hourlyList.firstOrNull()?.uvIndex ?: 0.0
+        val currentUv = hourlyList.firstOrNull()?.uvIndex ?: airQuality?.current?.uvIndex ?: 0.0
         val currentRainProb = hourlyList.firstOrNull()?.rainProbability ?: dailyList.firstOrNull()?.rainProbabilityMax ?: 0
         val currentCode = current?.weatherCode ?: 0
         val windSpeed = current?.windSpeed10m ?: 0.0
-        val todayUvMax = dailyList.firstOrNull()?.uvIndexMax ?: currentUv
+        val todayUvMax = maxOf(dailyList.firstOrNull()?.uvIndexMax ?: currentUv, currentUv)
         val todayRainMax = dailyList.firstOrNull()?.rainProbabilityMax ?: currentRainProb
         val fallbackStartedLabel = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")).format(Date(updatedAtMillis))
 
@@ -516,14 +633,39 @@ class WeatherRepository(
         )
         val combinedAlerts = (civilDefenseAlerts + localWeatherAlerts).distinctBy { it.title }
 
+        val tempNow = current?.temperature2m ?: 0.0
+        val humNow = current?.relativeHumidity2m ?: 0
+        val dewPointNow = current?.dewPoint2m ?: hourly?.dewPoint2m?.getOrNull(startIndex)
+        val visibilityKmNow = hourly?.visibility?.getOrNull(startIndex)?.let { (it / 1000.0).coerceIn(0.05, 50.0) }
+        val capeNow = hourly?.cape?.getOrNull(startIndex)
+        val aqCurrent = airQuality?.current
+
+        val indices = WeatherMapper.computeEnvironmentalIndices(
+            tempC = tempNow,
+            humidityPercent = humNow,
+            windSpeedKmh = windSpeed,
+            rainProbabilityNow = currentRainProb,
+            rainProbabilityMaxToday = todayRainMax,
+            uvIndexMaxToday = todayUvMax,
+            weatherCode = currentCode,
+            dewPointC = dewPointNow,
+            visibilityKm = visibilityKmNow,
+            capeJkg = capeNow,
+            europeanAqi = aqCurrent?.europeanAqi,
+            pm25UgM3 = aqCurrent?.pm25,
+            pm10UgM3 = aqCurrent?.pm10,
+            ozoneUgM3 = aqCurrent?.ozone
+        )
+        val indicesDate = SimpleDateFormat("dd/MM 'às' HH:mm", Locale("pt", "BR")).format(Date(updatedAtMillis))
+
         return WeatherSnapshot(
             cityName = cityName,
             regionLabel = regionLabel,
             latitude = response.latitude,
             longitude = response.longitude,
-            currentTempC = current?.temperature2m ?: 0.0,
+            currentTempC = tempNow,
             feelsLikeC = current?.apparentTemperature ?: 0.0,
-            humidityPercent = current?.relativeHumidity2m ?: 0,
+            humidityPercent = humNow,
             windSpeedKmh = windSpeed,
             windDirectionDeg = current?.windDirection10m ?: 0,
             pressureHpa = current?.surfacePressure ?: 1013.0,
@@ -536,7 +678,19 @@ class WeatherRepository(
             hourly24 = hourlyList,
             daily7 = dailyList,
             alerts = combinedAlerts,
-            updatedAtMillis = updatedAtMillis
+            updatedAtMillis = updatedAtMillis,
+            windGustKmh = current?.windGusts10m,
+            cloudCoverPercent = current?.cloudCover ?: hourly?.cloudCover?.getOrNull(startIndex),
+            dewPointC = dewPointNow,
+            visibilityKm = visibilityKmNow,
+            capeJkg = capeNow,
+            europeanAqi = aqCurrent?.europeanAqi,
+            pm25UgM3 = aqCurrent?.pm25,
+            pm10UgM3 = aqCurrent?.pm10,
+            ozoneUgM3 = aqCurrent?.ozone,
+            nitrogenDioxideUgM3 = aqCurrent?.nitrogenDioxide,
+            environmentalIndices = indices,
+            indicesUpdatedDateLabel = indicesDate
         )
     }
 }

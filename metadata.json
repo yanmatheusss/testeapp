@@ -1,6 +1,6 @@
 {
   "name": "Smart Deck",
-  "description": "Painel inteligente residencial para Android (Beta 1.1.5) com Tela 6 experimental de Sol e Lua em tempo real, clima estilo Google Pesquisa com Defesa Civil, barra superior oculta com cadeado, notícias locais e Web LAN.",
+  "description": "Painel inteligente residencial para Android (Beta 1.5.1) com Clima estilo Google Pesquisa e avisos graduais de mudança no tempo, Índices do tempo diários, Defesa Civil repaginada para leitura rápida ou tela serena em paz, Satélite IR animado minuto a minuto, anti-burn-in OLED, perfis por horário e painel Web LAN/Remoto com QR Code e PIN.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

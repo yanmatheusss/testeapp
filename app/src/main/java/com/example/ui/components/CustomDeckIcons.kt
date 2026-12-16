@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.remote.server.LanServerPhase
 import com.example.data.remote.server.LanServerState
+import com.example.system.BatteryStatus
 import com.example.ui.theme.LocalSmartDeckColors
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.StatusDanger
@@ -274,7 +277,9 @@ fun HiddenSlidingTopBar(
     touchLockEnabled: Boolean,
     onOpenIpGuide: () -> Unit,
     onToggleTouchLock: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    batteryStatus: BatteryStatus? = null,
+    isPowerSavingActive: Boolean = false
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -344,11 +349,20 @@ fun HiddenSlidingTopBar(
                         )
                     }
 
-                    // RIGHT: Active Slide Name (+ Sleep icon if active)
-                    Box(
+                    // RIGHT: Battery pill (discreet) + Active Slide Name
+                    Row(
                         modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterEnd
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (batteryStatus != null) {
+                            TopBarBatteryPill(
+                                batteryStatus = batteryStatus,
+                                isPowerSavingActive = isPowerSavingActive,
+                                sleepModeActive = sleepModeActive,
+                                compact = compactBar
+                            )
+                        }
                         TopBarSlideNamePill(
                             slideLabel = activeSlideLabel,
                             sleepModeActive = sleepModeActive,
@@ -357,6 +371,58 @@ fun HiddenSlidingTopBar(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TopBarBatteryPill(
+    batteryStatus: BatteryStatus,
+    isPowerSavingActive: Boolean,
+    sleepModeActive: Boolean,
+    compact: Boolean
+) {
+    val tint = when {
+        sleepModeActive -> Color(0xFFD97706)
+        batteryStatus.isCharging -> StatusSuccess
+        isPowerSavingActive || batteryStatus.percent <= 20 -> StatusWarning
+        else -> Color(0xFFE2E8F0)
+    }
+    val bg = when {
+        sleepModeActive -> Color(0xFF0D1016).copy(alpha = 0.90f)
+        isPowerSavingActive -> StatusWarning.copy(alpha = 0.16f)
+        else -> Color.White.copy(alpha = 0.10f)
+    }
+    Surface(
+        shape = CircleShape,
+        color = bg,
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.36f)),
+        modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .testTag("top_bar_battery_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (compact) 7.dp else 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (batteryStatus.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                contentDescription = if (batteryStatus.isCharging) "Carregando ${batteryStatus.percent}%" else "Bateria ${batteryStatus.percent}%",
+                tint = tint,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = if (isPowerSavingActive && !compact) "${batteryStatus.percent}% Eco" else "${batteryStatus.percent}%",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = OutfitFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = tint,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

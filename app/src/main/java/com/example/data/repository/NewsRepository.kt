@@ -107,7 +107,7 @@ class NewsRepository(
     private fun executeGet(url: String): String? = runCatching {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SmartDeck/1.3.5")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SmartDeck/1.5.1")
             .header("Cache-Control", "no-cache")
             .get()
             .build()
@@ -133,6 +133,7 @@ class NewsRepository(
             var insideItem = false
             var rawTitle = ""
             var rawDesc = ""
+            var rawContentEncoded = ""
             var imageUrl = ""
             var link = ""
             var pubDate = ""
@@ -147,6 +148,7 @@ class NewsRepository(
                                 insideItem = true
                                 rawTitle = ""
                                 rawDesc = ""
+                                rawContentEncoded = ""
                                 imageUrl = ""
                                 link = ""
                                 pubDate = ""
@@ -157,6 +159,9 @@ class NewsRepository(
                             }
                             insideItem && tag == "description" -> {
                                 rawDesc = runCatching { parser.nextText() }.getOrDefault("").trim()
+                            }
+                            insideItem && (tag == "content:encoded" || tag == "encoded") -> {
+                                rawContentEncoded = runCatching { parser.nextText() }.getOrDefault("").trim()
                             }
                             insideItem && tag == "link" -> {
                                 link = runCatching { parser.nextText() }.getOrDefault("").trim()
@@ -169,11 +174,16 @@ class NewsRepository(
                             }
                             insideItem && (tag == "news:image" || tag == "image") -> {
                                 val textImg = runCatching { parser.nextText() }.getOrDefault("").trim()
-                                if (textImg.startsWith("http")) imageUrl = textImg
+                                if (isUsableArticleImageUrl(textImg)) imageUrl = textImg
                             }
                             insideItem && (tag == "media:content" || tag == "media:thumbnail" || tag == "enclosure") -> {
-                                val attrUrl = parser.getAttributeValue(null, "url").orEmpty().trim()
-                                if (attrUrl.startsWith("http") && imageUrl.isBlank()) {
+                                val typeAttr = parser.getAttributeValue(null, "type").orEmpty().lowercase(Locale.ROOT)
+                                val mediumAttr = parser.getAttributeValue(null, "medium").orEmpty().lowercase(Locale.ROOT)
+                                val attrUrl = parser.getAttributeValue(null, "url").orEmpty()
+                                    .ifBlank { parser.getAttributeValue(null, "href").orEmpty() }
+                                    .trim()
+                                val looksLikeImage = typeAttr.isBlank() || typeAttr.startsWith("image/") || mediumAttr == "image"
+                                if (looksLikeImage && isUsableArticleImageUrl(attrUrl) && imageUrl.isBlank()) {
                                     imageUrl = attrUrl
                                 }
                             }
@@ -182,11 +192,12 @@ class NewsRepository(
                     XmlPullParser.END_TAG -> {
                         if (parser.name.equals("item", ignoreCase = true) && insideItem) {
                             insideItem = false
-                            val extractedImgFromDesc = extractImgFromHtml(rawDesc)
-                            val resolvedImage = imageUrl.ifBlank { extractedImgFromDesc.orEmpty() }
+                            val extractedImgFromBody = extractImgFromHtml(rawContentEncoded)
+                                ?: extractImgFromHtml(rawDesc)
+                            val resolvedImage = imageUrl.ifBlank { extractedImgFromBody.orEmpty() }
                             val cleanTitle = cleanHeadline(rawTitle, source)
                             val resolvedSource = source.ifBlank { extractSourceFromTitle(rawTitle) ?: defaultSource }
-                            val cleanDesc = cleanSummary(rawDesc, cleanTitle)
+                            val cleanDesc = cleanSummary(rawDesc.ifBlank { rawContentEncoded }, cleanTitle)
 
                             if (cleanTitle.isNotBlank()) {
                                 results.add(
@@ -239,27 +250,148 @@ class NewsRepository(
     private fun fetchOgMetadata(pageUrl: String): Pair<String, String>? {
         val req = Request.Builder()
             .url(pageUrl)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SmartDeck/1.3.5")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) SmartDeck/1.5.1")
             .get()
             .build()
         return fastMetadataClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
-            val html = resp.body?.string()?.take(65_000).orEmpty()
-            val ogImage = Regex(
-                """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
-                RegexOption.IGNORE_CASE
-            ).find(html)?.groupValues?.getOrNull(1).orEmpty()
-            val ogDesc = Regex(
-                """<meta[^>]+(?:property|name)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']""",
-                RegexOption.IGNORE_CASE
-            ).find(html)?.groupValues?.getOrNull(1).orEmpty()
-            normalizeImageUrl(ogImage) to stripHtml(ogDesc).take(220)
+            val finalUrl = resp.request.url.toString()
+            val html = resp.body?.string()?.take(200_000).orEmpty()
+            val bestImg = extractBestImageFromHtml(html, baseUrl = finalUrl)
+            val bestDesc = extractBestDescriptionFromHtml(html)
+            bestImg to bestDesc
         }
     }
 
-    private fun extractImgFromHtml(rawHtml: String): String? {
-        return Regex("""<img[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .find(rawHtml)?.groupValues?.getOrNull(1)
+    internal fun extractBestImageFromHtml(html: String, baseUrl: String = ""): String {
+        if (html.isBlank()) return ""
+
+        // 1. Order-independent <meta ...> tags (og:image, twitter:image, etc.)
+        val metaTagRegex = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val priorityMetaKeys = listOf("og:image:secure_url", "og:image", "twitter:image:src", "twitter:image")
+        val metaCandidates = mutableMapOf<String, String>()
+        metaTagRegex.findAll(html).forEach { match ->
+            val tag = match.value
+            val key = extractHtmlAttr(tag, "property")?.lowercase(Locale.ROOT)
+                ?: extractHtmlAttr(tag, "name")?.lowercase(Locale.ROOT)
+                ?: extractHtmlAttr(tag, "itemprop")?.lowercase(Locale.ROOT)
+            val content = extractHtmlAttr(tag, "content")
+            if (key != null && !content.isNullOrBlank()) {
+                metaCandidates[key] = content
+            }
+        }
+        for (metaKey in priorityMetaKeys) {
+            val raw = metaCandidates[metaKey] ?: continue
+            val resolved = resolveAndNormalizeImageUrl(raw, baseUrl)
+            if (isUsableArticleImageUrl(resolved)) return resolved
+        }
+
+        // 2. <link rel="image_src" href="...">
+        val linkTagRegex = Regex("""<link\b[^>]*>""", RegexOption.IGNORE_CASE)
+        linkTagRegex.findAll(html).forEach { match ->
+            val rel = extractHtmlAttr(match.value, "rel")?.lowercase(Locale.ROOT).orEmpty()
+            if (rel == "image_src") {
+                val href = extractHtmlAttr(match.value, "href").orEmpty()
+                val resolved = resolveAndNormalizeImageUrl(href, baseUrl)
+                if (isUsableArticleImageUrl(resolved)) return resolved
+            }
+        }
+
+        // 3. JSON-LD "image" URL
+        val jsonLdImg = Regex(
+            """"image"\s*:\s*(?:\[\s*)?"([^"]+\.(?:jpg|jpeg|png|webp|avif)[^"]*)"|(?:"image"\s*:\s*\{[^}]*"url"\s*:\s*"([^"]+)")""",
+            RegexOption.IGNORE_CASE
+        ).find(html)
+        val jsonLdRaw = jsonLdImg?.groupValues?.getOrNull(1).orEmpty()
+            .ifBlank { jsonLdImg?.groupValues?.getOrNull(2).orEmpty() }
+        val resolvedJsonLd = resolveAndNormalizeImageUrl(jsonLdRaw, baseUrl)
+        if (isUsableArticleImageUrl(resolvedJsonLd)) return resolvedJsonLd
+
+        // 4. Prefer images inside <article> or <figure>, then full HTML body
+        val articleSection = Regex("""<article\b[^>]*>(.*?)</article>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(html)?.groupValues?.getOrNull(1)
+        if (!articleSection.isNullOrBlank()) {
+            extractImgFromHtml(articleSection, baseUrl)?.let { return it }
+        }
+        val figureSection = Regex("""<figure\b[^>]*>(.*?)</figure>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(html)?.groupValues?.getOrNull(1)
+        if (!figureSection.isNullOrBlank()) {
+            extractImgFromHtml(figureSection, baseUrl)?.let { return it }
+        }
+
+        return extractImgFromHtml(html, baseUrl).orEmpty()
+    }
+
+    private fun extractBestDescriptionFromHtml(html: String): String {
+        val metaTagRegex = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val map = mutableMapOf<String, String>()
+        metaTagRegex.findAll(html).forEach { match ->
+            val tag = match.value
+            val key = extractHtmlAttr(tag, "property")?.lowercase(Locale.ROOT)
+                ?: extractHtmlAttr(tag, "name")?.lowercase(Locale.ROOT)
+            val content = extractHtmlAttr(tag, "content")
+            if (key != null && !content.isNullOrBlank()) {
+                map[key] = content
+            }
+        }
+        val rawDesc = map["og:description"] ?: map["twitter:description"] ?: map["description"] ?: ""
+        return stripHtml(rawDesc).take(220)
+    }
+
+    private fun extractHtmlAttr(tag: String, attrName: String): String? {
+        val pattern = Regex("""\b$attrName\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", RegexOption.IGNORE_CASE)
+        val match = pattern.find(tag) ?: return null
+        return match.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim()
+    }
+
+    private fun extractImgFromHtml(rawHtml: String, baseUrl: String = ""): String? {
+        if (rawHtml.isBlank()) return null
+        val imgRegex = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+        imgRegex.findAll(rawHtml).forEach { match ->
+            val tag = match.value
+            val rawCandidates = listOfNotNull(
+                extractHtmlAttr(tag, "data-src"),
+                extractHtmlAttr(tag, "data-original"),
+                extractHtmlAttr(tag, "data-lazy-src"),
+                extractHtmlAttr(tag, "src"),
+                extractFirstUrlFromSrcset(extractHtmlAttr(tag, "srcset"))
+            )
+            for (cand in rawCandidates) {
+                val resolved = resolveAndNormalizeImageUrl(cand, baseUrl)
+                if (isUsableArticleImageUrl(resolved)) return resolved
+            }
+        }
+        return null
+    }
+
+    private fun extractFirstUrlFromSrcset(srcset: String?): String? {
+        if (srcset.isNullOrBlank()) return null
+        return srcset.split(",")
+            .map { it.trim().substringBefore(" ").trim() }
+            .lastOrNull { it.isNotBlank() }
+    }
+
+    private fun resolveAndNormalizeImageUrl(raw: String, baseUrl: String): String {
+        val clean = raw.trim().replace("&amp;", "&")
+        if (clean.isBlank() || clean.startsWith("data:", ignoreCase = true)) return ""
+        val combined = when {
+            clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> clean
+            clean.startsWith("//") -> "https:$clean"
+            baseUrl.isNotBlank() -> runCatching { java.net.URI(baseUrl).resolve(clean).toString() }.getOrDefault(clean)
+            else -> clean
+        }
+        return normalizeImageUrl(combined)
+    }
+
+    private fun isUsableArticleImageUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        if (lower.endsWith(".svg") || lower.contains(".svg?")) return false
+        val bannedTokens = listOf(
+            "favicon", "logo", "avatar", "sprite", "1x1", "pixel", "blank.gif",
+            "spacer", "icon-", "/icons/", "gstatic.com", "googleusercontent.com/j6_cofbog"
+        )
+        return bannedTokens.none { lower.contains(it) }
     }
 
     private fun normalizeImageUrl(raw: String): String {

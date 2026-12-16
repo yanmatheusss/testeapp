@@ -27,7 +27,10 @@ data class CurrentWeatherDto(
     @Json(name = "weather_code") val weatherCode: Int = 0,
     @Json(name = "surface_pressure") val surfacePressure: Double = 1013.0,
     @Json(name = "wind_speed_10m") val windSpeed10m: Double = 0.0,
-    @Json(name = "wind_direction_10m") val windDirection10m: Int = 0
+    @Json(name = "wind_direction_10m") val windDirection10m: Int = 0,
+    @Json(name = "dew_point_2m") val dewPoint2m: Double? = null,
+    @Json(name = "cloud_cover") val cloudCover: Int? = null,
+    @Json(name = "wind_gusts_10m") val windGusts10m: Double? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -37,7 +40,11 @@ data class HourlyWeatherDto(
     @Json(name = "precipitation_probability") val precipitationProbability: List<Int> = emptyList(),
     @Json(name = "weather_code") val weatherCode: List<Int> = emptyList(),
     @Json(name = "uv_index") val uvIndex: List<Double> = emptyList(),
-    @Json(name = "wind_speed_10m") val windSpeed10m: List<Double> = emptyList()
+    @Json(name = "wind_speed_10m") val windSpeed10m: List<Double> = emptyList(),
+    @Json(name = "dew_point_2m") val dewPoint2m: List<Double> = emptyList(),
+    val visibility: List<Double> = emptyList(),
+    val cape: List<Double> = emptyList(),
+    @Json(name = "cloud_cover") val cloudCover: List<Int> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -67,18 +74,48 @@ data class GeocodingResultDto(
     val admin1: String? = null
 )
 
+@JsonClass(generateAdapter = true)
+data class OpenMeteoAirQualityResponse(
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val current: CurrentAirQualityDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class CurrentAirQualityDto(
+    val time: String = "",
+    @Json(name = "european_aqi") val europeanAqi: Int? = null,
+    @Json(name = "us_aqi") val usAqi: Int? = null,
+    @Json(name = "pm10") val pm10: Double? = null,
+    @Json(name = "pm2_5") val pm25: Double? = null,
+    val ozone: Double? = null,
+    @Json(name = "nitrogen_dioxide") val nitrogenDioxide: Double? = null,
+    @Json(name = "uv_index") val uvIndex: Double? = null
+)
+
 interface OpenMeteoForecastApi {
     @Headers("Cache-Control: no-cache, no-store", "Pragma: no-cache")
     @GET("v1/forecast")
     suspend fun getForecast(
         @Query("latitude") latitude: Double,
         @Query("longitude") longitude: Double,
-        @Query("current") current: String = "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m",
-        @Query("hourly") hourly: String = "temperature_2m,precipitation_probability,weather_code,uv_index,wind_speed_10m",
+        @Query("current") current: String = "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,dew_point_2m,cloud_cover,wind_gusts_10m",
+        @Query("hourly") hourly: String = "temperature_2m,precipitation_probability,weather_code,uv_index,wind_speed_10m,dew_point_2m,visibility,cape,cloud_cover",
         @Query("daily") daily: String = "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max",
         @Query("timezone") timezone: String = "auto",
         @Query("forecast_days") forecastDays: Int = 7
     ): OpenMeteoForecastResponse
+}
+
+interface OpenMeteoAirQualityApi {
+    @Headers("Cache-Control: no-cache, no-store", "Pragma: no-cache")
+    @GET("v1/air-quality")
+    suspend fun getAirQuality(
+        @Query("latitude") latitude: Double,
+        @Query("longitude") longitude: Double,
+        @Query("current") current: String = "european_aqi,us_aqi,pm10,pm2_5,ozone,nitrogen_dioxide,uv_index",
+        @Query("timezone") timezone: String = "auto"
+    ): OpenMeteoAirQualityResponse
 }
 
 interface OpenMeteoGeocodingApi {

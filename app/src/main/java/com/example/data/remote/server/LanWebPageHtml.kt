@@ -7,7 +7,7 @@ object LanWebPageHtml {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Smart Deck Beta 1.3.5 · Painel Web</title>
+  <title>Smart Deck Beta 1.5.1 · Painel Web</title>
   <style>
     :root {
       --bg: #070b14;
@@ -219,7 +219,7 @@ object LanWebPageHtml {
   <div class="container">
     <div class="topbar">
       <div class="brand">
-        <h1>Smart Deck <span class="beta-badge">Beta 1.3.5</span></h1>
+        <h1>Smart Deck <span class="beta-badge">Beta 1.5.1</span></h1>
         <p id="serverUrlLabel">Painel simples para configurar seu Smart Display pela rede local</p>
       </div>
       <div class="telemetry">
@@ -244,7 +244,7 @@ object LanWebPageHtml {
           <div class="row" style="gap:8px;">
             <div class="segmented" title="Formato da Hora no Painel">
               <button type="button" class="seg-btn" id="globalFmt24Top" onclick="setGlobalHourFormat(true)">24h</button>
-              <button type="button" class="seg-btn" id="globalFmt12Top" onclick="setGlobalHourFormat(false)">12h (tarde/noite)</button>
+              <button type="button" class="seg-btn" id="globalFmt12Top" onclick="setGlobalHourFormat(false)">12h (AM/PM)</button>
             </div>
             <label class="toggle" style="margin:0; padding:6px 12px;">
               <span style="margin-right:8px;">Alternar telas sozinho</span>
@@ -253,7 +253,7 @@ object LanWebPageHtml {
           </div>
         </h2>
         <p class="sub">
-          Ative apenas as telas que desejar. A tela principal entra primeiro e os <b>Gadgets Extras</b> (como <i>Hora / Relógio</i>) surgem suavemente em seguida. Escolha <b>24h</b> ou <b>12h</b> (exibe <i>"da manhã"</i>, <i>"da tarde"</i> ou <i>"da noite"</i>).
+          Ative apenas as telas que desejar. A tela principal entra primeiro e os <b>Gadgets Extras</b> (como <i>Hora / Relógio</i> e <i>Animação do Tempo</i>) surgem suavemente em seguida. Escolha <b>24h</b> ou <b>12h</b> (exibe <i>"AM"</i> ou <i>"PM"</i>).
         </p>
         <div id="slidesContainer" class="slides-grid"></div>
       </div>
@@ -264,14 +264,14 @@ object LanWebPageHtml {
       <div class="card">
         <h2>Formato da Hora</h2>
         <p class="sub">
-          Alterne o painel entre <b>24 horas</b> e <b>12 horas</b> (com rótulos claros <i>"da madrugada"</i>, <i>"da manhã"</i>, <i>"da tarde"</i> e <i>"da noite"</i>).
+          Alterne o painel entre <b>24 horas</b> e <b>12 horas</b> (com rótulos padrão <i>"AM"</i> e <i>"PM"</i>).
         </p>
         <div class="time-box">
           <div class="time-box-head">
             <label>Formato da Hora no Celular</label>
             <div class="segmented">
               <button type="button" class="seg-btn" id="globalFmt24Tab" onclick="setGlobalHourFormat(true)">24h</button>
-              <button type="button" class="seg-btn" id="globalFmt12Tab" onclick="setGlobalHourFormat(false)">12h</button>
+              <button type="button" class="seg-btn" id="globalFmt12Tab" onclick="setGlobalHourFormat(false)">12h (AM/PM)</button>
             </div>
           </div>
           <p class="sub" id="hourFormatPreview" style="margin:0;">Exemplo agora: 14:30 (modo 24h)</p>
@@ -284,7 +284,7 @@ object LanWebPageHtml {
         <div class="grid-3">
           <div>
             <label>Modo de Tela / Aparência</label>
-            <select id="dashboardLayout" onchange="toggleDynamicColorsPanel()"></select>
+            <select id="dashboardLayout" onchange="toggleAppearancePanels()"></select>
           </div>
           <div>
             <label>Orientação da Tela</label>
@@ -321,6 +321,16 @@ object LanWebPageHtml {
           </div>
         </div>
 
+        <div id="wallpaperGlassCard" style="display:none; margin-top:14px; padding:12px; border-radius:14px; background:rgba(148,163,184,0.08); border:1px solid rgba(203,213,225,0.28);">
+          <strong style="font-size:14px;">Modo Vidro (Estilo iPhone) · Foto Personalizada</strong>
+          <p class="sub" style="margin-top:4px; margin-bottom:8px;">Envie uma foto de fundo. O Smart Deck extrai automaticamente a cor dominante e adapta textos e ícones para contraste ideal.</p>
+          <div class="row" style="align-items:center;">
+            <input type="file" id="wallpaperFileInput" accept="image/*" onchange="uploadWallpaperPhoto(this.files)" style="flex:1; min-width:220px;" />
+            <button type="button" class="btn btn-sm btn-danger" onclick="clearWallpaperPhoto()">Remover Foto</button>
+          </div>
+          <div id="wallpaperPreviewInfo" class="row" style="margin-top:8px; align-items:center;"></div>
+        </div>
+
         <div class="grid-3" style="margin-top:10px;">
           <label class="toggle"><span>Mostrar segundos no relógio</span><input type="checkbox" id="showSecondsInClock" /></label>
           <label class="toggle"><span>Manter tela sempre acesa (24h)</span><input type="checkbox" id="keepScreenOn" /></label>
@@ -329,11 +339,17 @@ object LanWebPageHtml {
         <div class="grid-2" style="margin-top:8px;">
           <label class="toggle">
             <span>Remover barra translúcida do fundo de todas as telas</span>
-            <input type="checkbox" id="hideAllCardBackdrops" />
+            <input type="checkbox" id="hideAllCardBackdrops" onchange="syncSlideBackdropLock()" />
           </label>
           <label class="toggle">
             <span>Cadeado da barra superior (exige 5 toques na tela para abrir)</span>
             <input type="checkbox" id="touchLockEnabled" />
+          </label>
+        </div>
+        <div style="margin-top:8px;">
+          <label class="toggle">
+            <span>Proteção anti-burn-in OLED (deslocamento sutil automático a cada ~2,5 min)</span>
+            <input type="checkbox" id="burnInProtection" />
           </label>
         </div>
       </div>
@@ -344,7 +360,7 @@ object LanWebPageHtml {
           <button class="btn btn-warn" id="btnToggleSleepNow" onclick="toggleSleepNow()">Ativar Modo Dormir Agora</button>
         </h2>
         <p class="sub">
-          Reduz automaticamente o brilho e adapta todos os gadgets para tons escuros suaves no horário programado para não incomodar à noite.
+          Reduz automaticamente o brilho e adapta todos os gadgets (incluindo Satélite, Clima e Pôr do Sol) para tons escuros suaves sem brilho incômodo à noite.
         </p>
         <label class="toggle">
           <span>Ativar automaticamente no horário programado</span>
@@ -361,13 +377,116 @@ object LanWebPageHtml {
           </div>
         </div>
       </div>
+
+      <div class="card">
+        <h2>
+          <span>Modo Automático de Iluminação <span class="beta-badge">Modo Teste</span></span>
+        </h2>
+        <p class="sub">
+          Usa o sensor de luz do aparelho para ajustar o tema claro/escuro e brilho conforme o ambiente. Pode ficar ativado sempre: durante o <b>Modo Dormir Noturno</b> ele fica em pausa e retoma automaticamente ao fim do horário programado.
+        </p>
+        <label class="toggle">
+          <span>Deixar ajuste automático de luz ambiente ativo (pausa no Modo Dormir)</span>
+          <input type="checkbox" id="autoAmbientLightingTest" />
+        </label>
+        <p class="sub" id="autoAmbientNote" style="margin:6px 0 0;"></p>
+      </div>
+
+      <div class="card">
+        <h2>Alertas Sonoros Suaves &amp; Economia Inteligente de Energia</h2>
+        <p class="sub">
+          Sons opcionais curtos para alertas severos da Defesa Civil ou lembretes da agenda (automaticamente silenciados durante o Modo Dormir), além de economia inteligente quando estiver fora do carregador.
+        </p>
+        <div class="grid-3">
+          <label class="toggle"><span>Sons suaves ativos</span><input type="checkbox" id="alertSoundsEnabled" /></label>
+          <label class="toggle"><span>Som Defesa Civil</span><input type="checkbox" id="civilDefenseSoundEnabled" /></label>
+          <label class="toggle"><span>Som Agenda</span><input type="checkbox" id="calendarSoundEnabled" /></label>
+        </div>
+        <div class="grid-2" style="margin-top:8px;">
+          <label class="toggle">
+            <span>Economizar energia se bateria baixa fora do carregador</span>
+            <input type="checkbox" id="batterySaverEnabled" />
+          </label>
+          <div class="time-box">
+            <div class="time-box-head">
+              <label>Limite para reduzir satélite/notícias</label>
+              <span id="batteryThresholdLabel" style="font-weight:700; color:var(--accent);">20%</span>
+            </div>
+            <input type="range" id="batterySaverThresholdPercent" min="5" max="50" value="20" style="width:100%;" oninput="document.getElementById('batteryThresholdLabel').textContent=this.value+'%'" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Perfis por Horário &amp; Dia da Semana</span>
+          <button type="button" class="btn btn-sm" onclick="addTimeProfile()">+ Novo Perfil</button>
+        </h2>
+        <p class="sub">
+          Alterne automaticamente aparência e quais telas rotacionam em dias úteis, fins de semana ou madrugadas.
+        </p>
+        <label class="toggle">
+          <span>Ativar troca automática por perfis</span>
+          <input type="checkbox" id="profilesEnabled" />
+        </label>
+        <div id="profilesContainer" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Hospedagem Remota <span class="beta-badge">Modo Teste</span></span>
+          <span id="remoteStatusBadge" class="pill" style="font-size:12px;">Desativado</span>
+        </h2>
+        <p class="sub">
+          A rede local (LAN) continua sendo o acesso principal mais rápido (com QR Code na tela de IP). Ao ativar o modo teste remoto, o aparelho abre um túnel HTTPS com token e PIN opcional anti-bloqueio (5 tentativas erradas bloqueiam por 5 min).
+        </p>
+        <div class="grid-2">
+          <label class="toggle">
+            <span>Ativar acesso remoto fora da LAN (Teste)</span>
+            <input type="checkbox" id="remoteHostingTestEnabled" />
+          </label>
+          <label class="toggle">
+            <span>Tentar abrir porta automática via UPnP no roteador</span>
+            <input type="checkbox" id="remoteUpnpEnabled" />
+          </label>
+        </div>
+        <div style="margin-top:8px;">
+          <label style="margin-top:0;">PIN Numérico Remoto (opcional, 4 a 8 dígitos — protege contra acesso indevido)</label>
+          <input type="text" id="remotePinCode" maxlength="8" placeholder="Deixe vazio para não exigir PIN ou digite ex.: 1234" />
+        </div>
+        <div id="remoteDetailsBox" style="margin-top:10px; padding:12px; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid var(--border); display:none;">
+          <div class="grid-2">
+            <div><label style="margin-top:0;">Tópico Seguro</label><input type="text" id="remoteTopicVal" readonly /></div>
+            <div><label style="margin-top:0;">Token de Acesso</label><input type="text" id="remoteTokenVal" readonly /></div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <button type="button" class="btn btn-sm" onclick="openRemoteClient()">Abrir Painel Remoto</button>
+            <button type="button" class="btn btn-sm btn-warn" onclick="regenerateRemoteCreds()">Gerar Novo Token</button>
+          </div>
+          <p class="sub" id="remoteUrlsNote" style="margin:8px 0 0;"></p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Backup &amp; Restauração (JSON)</h2>
+        <p class="sub">
+          Exporte um arquivo único com suas 6 telas, cidades, chaves API, perfis e horários, ou restaure um backup salvo caso troque de aparelho.
+        </p>
+        <div class="row" style="align-items:center;">
+          <button type="button" class="btn btn-success" onclick="exportBackupJson()">Exportar Backup (.json)</button>
+          <label class="btn" style="margin:0; display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+            <span>Importar Backup (.json)</span>
+            <input type="file" id="backupRestoreInput" accept=".json,application/json" style="display:none;" onchange="importBackupJson(this.files)" />
+          </label>
+        </div>
+      </div>
     </div>
 
     <!-- ABA 3: CLIMA, NOTÍCIAS & AGENDA -->
     <div id="tab-dados" class="tab-panel">
       <div class="card">
         <h2>Clima</h2>
-        <p class="sub">Busque sua cidade ou informe coordenadas exatas para o clima, tendência térmica de 4 dias, avisos da Defesa Civil / INMET, satélite infravermelho ao vivo (a cada 5 min) e API Windy.</p>
+        <p class="sub">Busque sua cidade ou informe coordenadas exatas para o clima, índices do tempo diários, tendência térmica, avisos da Defesa Civil / INMET, satélite infravermelho ao vivo (minuto a minuto) e API Windy.</p>
         <div class="row">
           <input type="text" id="citySearchInput" placeholder="Buscar cidade (ex.: São Paulo, Curitiba, Belo Horizonte)..." style="flex:1; min-width:220px;" />
           <button class="btn" onclick="searchCities()">Buscar Cidade</button>
@@ -392,10 +511,10 @@ object LanWebPageHtml {
 
         <div style="margin-top:14px; padding:12px; border-radius:14px; background:rgba(148,163,184,0.08); border:1px solid rgba(203,213,225,0.28);">
           <div class="row" style="justify-content:space-between; align-items:center;">
-            <strong style="font-size:14px;">Satélite Infravermelho Ao Vivo (Animado · Atualiza a cada 1 min)</strong>
+            <strong style="font-size:14px;">Satélite Infravermelho Ao Vivo (Somente visualização · Atualiza minuto a minuto)</strong>
             <button type="button" class="btn btn-sm" onclick="refreshSatelliteNow()">Atualizar Satélite Agora</button>
           </div>
-          <p class="sub" id="satelliteStatusLine" style="margin:4px 0 8px;">Imagens reais GOES-East / Global IR no padrão Infra (nuvens colorizadas + mapa cinza com cidades), animando com os horários reais e atualizando a cada 1 minuto.</p>
+          <p class="sub" id="satelliteStatusLine" style="margin:4px 0 8px;">Imagens reais GOES-East / Global IR no padrão Infra (nuvens colorizadas + mapa cinza com cidades), animando com os horários reais em tela fixa.</p>
           <div class="grid-2">
             <div>
               <label style="margin-top:0;">Modo do Satélite</label>
@@ -410,10 +529,10 @@ object LanWebPageHtml {
                 <option value="4">Zoom 4x (País / Região)</option>
                 <option value="5">Zoom 5x (Macrorregião)</option>
                 <option value="6">Zoom 6x (Estado)</option>
-                <option value="7">Zoom 7x (Região Ampla)</option>
+                <option value="7">Zoom 7x (Padrão)</option>
                 <option value="8">Zoom 8x (Região Metropolitana)</option>
                 <option value="9">Zoom 9x (Cidade &amp; Entorno)</option>
-                <option value="10">Zoom 10x (Cidade Local - Padrão)</option>
+                <option value="10">Zoom 10x (Cidade Local)</option>
                 <option value="11">Zoom 11x (Cidade Detalhada)</option>
                 <option value="12">Zoom 12x (Bairros &amp; Avenidas)</option>
                 <option value="13">Zoom 13x (Ruas &amp; Local Exato)</option>
@@ -498,20 +617,16 @@ object LanWebPageHtml {
       return { h, m };
     }
 
-    function ptBrPeriodFromH24(h24) {
-      if (h24 <= 4) return 'madrugada';
-      if (h24 <= 11) return 'manha';
-      if (h24 <= 17) return 'tarde';
-      return 'noite';
+    function periodFromH24(h24) {
+      return h24 < 12 ? 'AM' : 'PM';
     }
 
     function h12AndPeriodToH24(h12, period) {
       const clean12 = ((h12 - 1) % 12) + 1;
-      if (period === 'madrugada') return clean12 === 12 ? 0 : Math.min(4, clean12);
-      if (period === 'manha') return clean12 === 12 ? 5 : Math.max(5, Math.min(11, clean12));
-      if (period === 'tarde') return clean12 === 12 ? 12 : (clean12 + 12);
-      // noite: 18..23 (6..11 PM -> 18..23, 12 PM -> 18 fallback)
-      return clean12 === 12 ? 18 : Math.min(23, clean12 + 12);
+      if (period === 'PM') {
+        return clean12 === 12 ? 12 : (clean12 + 12);
+      }
+      return clean12 === 12 ? 0 : clean12;
     }
 
     function renderTimePicker(key) {
@@ -534,25 +649,18 @@ object LanWebPageHtml {
         }
         hourHtml = '<select onchange="onTimePickerChange(\'' + key + '\')" id="tp_h_' + key + '">' + hourOpts + '</select>';
       } else {
-        const curPeriod = ptBrPeriodFromH24(h);
+        const curPeriod = periodFromH24(h);
         const h12 = (h % 12 === 0) ? 12 : (h % 12);
-        const allowedHours = curPeriod === 'madrugada'
-          ? [12, 1, 2, 3, 4]
-          : (curPeriod === 'manha'
-            ? [5, 6, 7, 8, 9, 10, 11]
-            : (curPeriod === 'tarde' ? [12, 1, 2, 3, 4, 5] : [6, 7, 8, 9, 10, 11]));
-        const finalH12 = allowedHours.includes(h12) ? h12 : allowedHours[0];
+        const allowedHours = [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
         let hourOpts = '';
         allowedHours.forEach(hh => {
-          hourOpts += '<option value="' + hh + '"' + (hh === finalH12 ? ' selected' : '') + '>' + pad2(hh) + 'h</option>';
+          hourOpts += '<option value="' + hh + '"' + (hh === h12 ? ' selected' : '') + '>' + pad2(hh) + '</option>';
         });
         hourHtml = '<select onchange="onTimePickerChange(\'' + key + '\')" id="tp_h_' + key + '">' + hourOpts + '</select>';
         periodHtml =
-          '<select onchange="onTimePickerPeriodChange(\'' + key + '\')" id="tp_p_' + key + '" style="min-width:128px;">' +
-            '<option value="madrugada"' + (curPeriod === 'madrugada' ? ' selected' : '') + '>da madrugada</option>' +
-            '<option value="manha"' + (curPeriod === 'manha' ? ' selected' : '') + '>da manhã</option>' +
-            '<option value="tarde"' + (curPeriod === 'tarde' ? ' selected' : '') + '>da tarde</option>' +
-            '<option value="noite"' + (curPeriod === 'noite' ? ' selected' : '') + '>da noite</option>' +
+          '<select onchange="onTimePickerPeriodChange(\'' + key + '\')" id="tp_p_' + key + '" style="min-width:86px;">' +
+            '<option value="AM"' + (curPeriod === 'AM' ? ' selected' : '') + '>AM</option>' +
+            '<option value="PM"' + (curPeriod === 'PM' ? ' selected' : '') + '>PM</option>' +
           '</select>';
       }
 
@@ -598,7 +706,7 @@ object LanWebPageHtml {
       let h24 = parseInt(hEl.value, 10) || 0;
       if (!cfg.use24h) {
         const pEl = document.getElementById('tp_p_' + key);
-        h24 = h12AndPeriodToH24(h24, pEl ? pEl.value : 'manha');
+        h24 = h12AndPeriodToH24(h24, pEl ? pEl.value : 'AM');
       }
       cfg.hm24 = pad2(h24) + ':' + mEl.value;
     }
@@ -629,7 +737,7 @@ object LanWebPageHtml {
       if (preview) {
         preview.textContent = globalUse24h
           ? 'Exemplo agora: 14:30 e 21:15 (formato 24 horas)'
-          : 'Exemplo agora: 02:30 da tarde e 09:15 da noite (formato 12 horas)';
+          : 'Exemplo agora: 02:30 PM e 09:15 PM (formato 12 horas)';
       }
     }
 
@@ -650,9 +758,22 @@ object LanWebPageHtml {
       ).join('');
     }
 
-    function toggleDynamicColorsPanel() {
+    function toggleAppearancePanels() {
       const val = document.getElementById('dashboardLayout').value;
       document.getElementById('dynamicColorsCard').style.display = (val === 'cores_dinamicas') ? 'block' : 'none';
+      const wpCard = document.getElementById('wallpaperGlassCard');
+      if (wpCard) wpCard.style.display = (val === 'vidro_iphone') ? 'block' : 'none';
+    }
+
+    function syncSlideBackdropLock() {
+      const globalLocked = !!document.getElementById('hideAllCardBackdrops').checked;
+      document.querySelectorAll('.slide-hide-backdrop').forEach(el => {
+        el.disabled = globalLocked;
+        if (globalLocked) el.checked = true;
+      });
+      document.querySelectorAll('.slide-backdrop-note').forEach(el => {
+        el.textContent = globalLocked ? ' (Bloqueado pela opção global)' : '';
+      });
     }
 
     function applyDynamicPreset(colors) {
@@ -705,13 +826,26 @@ object LanWebPageHtml {
         if (el && dyn[i]) el.value = dyn[i];
       }
       document.getElementById('dynamicBgSpeed').value = s.dynamicBgSpeed || 'suave';
-      toggleDynamicColorsPanel();
+      toggleAppearancePanels();
+
+      const wpInfo = document.getElementById('wallpaperPreviewInfo');
+      if (wpInfo) {
+        if (s.wallpaperUrl) {
+          wpInfo.innerHTML =
+            '<img src="' + escapeHtml(s.wallpaperUrl) + '" style="width:54px;height:54px;object-fit:cover;border-radius:10px;border:1px solid var(--border);" />' +
+            '<span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:' + escapeHtml(s.wallpaperDominantHex || '#38BDF8') + ';border:1px solid #fff;"></span>' +
+            '<span style="font-size:12.5px;color:var(--muted);">Cor extraída: <b>' + escapeHtml(s.wallpaperDominantHex || '#38BDF8') + '</b> · Contraste ' + (s.wallpaperIsLight ? 'Claro' : 'Escuro') + '</span>';
+        } else {
+          wpInfo.innerHTML = '<span style="font-size:12.5px;color:var(--muted);">Nenhuma foto aplicada ainda.</span>';
+        }
+      }
 
       document.getElementById('showSecondsInClock').checked = !!s.showSecondsInClock;
       document.getElementById('keepScreenOn').checked = !!s.keepScreenOn;
       document.getElementById('hideSystemBars').checked = !!s.hideSystemBars;
       document.getElementById('hideAllCardBackdrops').checked = !!s.hideAllCardBackdrops;
       document.getElementById('touchLockEnabled').checked = !!s.touchLockEnabled;
+      document.getElementById('burnInProtection').checked = s.burnInProtection !== false;
 
       document.getElementById('sleepScheduleEnabled').checked = !!s.sleepScheduleEnabled;
       timePickers.sleepStart.hm24 = s.sleepStartTime || '23:00';
@@ -726,11 +860,57 @@ object LanWebPageHtml {
       document.getElementById('sleepBrightness').value = pct;
       document.getElementById('sleepBrightnessLabel').textContent = pct + '%';
 
+      const ambCheck = document.getElementById('autoAmbientLightingTest');
+      const ambNote = document.getElementById('autoAmbientNote');
+      if (ambCheck) {
+        const sleepBlocked = !!appState.sleepModeActiveNow || !!s.sleepModeManualActive;
+        ambCheck.disabled = false;
+        ambCheck.checked = !!s.autoAmbientLightingTest;
+        if (ambNote) {
+          ambNote.textContent = sleepBlocked
+            ? (s.autoAmbientLightingTest ? 'Ativo na preferência · Pausado automaticamente enquanto o Modo Dormir Noturno está ativo (retoma ao fim).' : 'Modo Dormir ativo no momento. Se você ativar agora, começará a funcionar assim que o Modo Dormir terminar.')
+            : (s.autoAmbientLightingTest ? 'Funcionando agora via sensor de luz ambiente.' : 'Desativado. Ative para acompanhar a iluminação do ambiente.');
+        }
+      }
+
+      document.getElementById('alertSoundsEnabled').checked = s.alertSoundsEnabled !== false;
+      document.getElementById('civilDefenseSoundEnabled').checked = s.civilDefenseSoundEnabled !== false;
+      document.getElementById('calendarSoundEnabled').checked = s.calendarSoundEnabled !== false;
+      document.getElementById('batterySaverEnabled').checked = s.batterySaverEnabled !== false;
+      const batThresh = s.batterySaverThresholdPercent || 20;
+      document.getElementById('batterySaverThresholdPercent').value = batThresh;
+      document.getElementById('batteryThresholdLabel').textContent = batThresh + '%';
+
+      document.getElementById('profilesEnabled').checked = !!s.profilesEnabled;
+      renderProfiles(s.timeProfiles || []);
+
+      const rCheck = document.getElementById('remoteHostingTestEnabled');
+      const rUpnp = document.getElementById('remoteUpnpEnabled');
+      const rPin = document.getElementById('remotePinCode');
+      const rBadge = document.getElementById('remoteStatusBadge');
+      const rBox = document.getElementById('remoteDetailsBox');
+      if (rCheck) rCheck.checked = !!s.remoteHostingTestEnabled;
+      if (rUpnp) rUpnp.checked = !!s.remoteUpnpEnabled;
+      if (rPin) rPin.value = s.remotePinCode || '';
+      if (rBadge && appState.remote) {
+        rBadge.textContent = appState.remote.statusText || (s.remoteHostingTestEnabled ? 'Iniciando...' : 'Desativado');
+      }
+      if (rBox) {
+        rBox.style.display = s.remoteHostingTestEnabled ? 'block' : 'none';
+        document.getElementById('remoteTopicVal').value = s.remoteRelayTopic || '';
+        document.getElementById('remoteTokenVal').value = s.remoteAccessToken || '';
+        const notes = [];
+        if (appState.remote && appState.remote.publicUrl) notes.push('UPnP Público: ' + appState.remote.publicUrl);
+        if (appState.remote && appState.remote.relayUrl) notes.push('Relay: ' + appState.remote.relayUrl);
+        if (appState.remote && appState.remote.pinProtected) notes.push('Protegido por PIN');
+        document.getElementById('remoteUrlsNote').textContent = notes.join(' · ') || 'Salve para iniciar o túnel remoto.';
+      }
+
       document.getElementById('newsRegionQuery').value = s.newsRegionQuery || '';
 
       document.getElementById('windyApiKey').value = s.windyApiKey || '';
       document.getElementById('windyModel').value = s.windyModel || 'gfs';
-      document.getElementById('satelliteZoomLevel').value = String(s.satelliteZoomLevel || 10);
+      document.getElementById('satelliteZoomLevel').value = String(s.satelliteZoomLevel || 7);
       if (appState.satelliteMapStyles) {
         document.getElementById('satelliteMapStyle').innerHTML = optionsHtml(appState.satelliteMapStyles, s.satelliteMapStyle || 'infra');
       } else {
@@ -766,14 +946,16 @@ object LanWebPageHtml {
       container.innerHTML = slides.map(slide => {
         const type = slide.screenType;
         const showClockField = (type === 'clock_weather' || type === 'clock_only');
-        const hasAnyHourReadout = showClockField || type === 'weather_only' || type === 'calendar' || type === 'news_local' || type === 'photo_gif' || type === 'text_reminder' || type === 'solar_live' || type === 'satellite_live' || (slide.gadgetIds || []).includes('clock_mini') || (slide.gadgetIds || []).includes('hourly_mini') || (slide.gadgetIds || []).includes('sun_uv') || (slide.gadgetIds || []).includes('calendar_upcoming');
-        const showWeatherField = (type === 'clock_weather' || type === 'weather_only' || type === 'solar_live' || type === 'satellite_live');
+        const hasAnyHourReadout = showClockField || type === 'weather_only' || type === 'weather_indices' || type === 'calendar' || type === 'news_local' || type === 'photo_gif' || type === 'text_reminder' || type === 'solar_live' || type === 'satellite_live' || type === 'civil_defense' || (slide.gadgetIds || []).includes('clock_mini') || (slide.gadgetIds || []).includes('hourly_mini') || (slide.gadgetIds || []).includes('sun_uv') || (slide.gadgetIds || []).includes('calendar_upcoming');
+        const showWeatherField = (type === 'clock_weather' || type === 'weather_only' || type === 'solar_live' || type === 'satellite_live' || type === 'civil_defense');
         const showPhotoField = (type === 'photo_gif');
         const showTextField = (type === 'text_reminder');
 
-        const gadgetChips = (appState.gadgetOptions || []).map(g => {
+        const allowedGadgets = (appState.gadgetOptions || []).filter(g => !g.civilDefenseOnly || type === 'civil_defense');
+        const gadgetChips = allowedGadgets.map(g => {
           const sel = (slide.gadgetIds || []).includes(g.id) ? 'selected' : '';
-          return '<span class="chip ' + sel + '" onclick="toggleSlideGadget(' + slide.slot + ', \'' + g.id + '\')">' + escapeHtml(g.label) + '</span>';
+          const badge = g.civilDefenseOnly ? ' ★' : '';
+          return '<span class="chip ' + sel + '" onclick="toggleSlideGadget(' + slide.slot + ', \'' + g.id + '\')">' + escapeHtml(g.label + badge) + '</span>';
         }).join('');
 
         const mediaUrls = slide.mediaUrls || (slide.mediaUrl ? [slide.mediaUrl] : []);
@@ -831,7 +1013,7 @@ object LanWebPageHtml {
           (showWeatherField ? (
             '<label class="toggle" style="margin-top:8px;"><span>Clima / Satélite Animado</span><input type="checkbox" class="slide-weather-anim" data-slot="' + slide.slot + '" ' + (slide.weatherAnimated !== false ? 'checked' : '') + ' /></label>'
           ) : '') +
-          '<label class="toggle" style="margin-top:8px;"><span>Remover barra translúcida do fundo</span><input type="checkbox" class="slide-hide-backdrop" data-slot="' + slide.slot + '" ' + (slide.hideCardBackdrop ? 'checked' : '') + ' /></label>' +
+          '<label class="toggle" style="margin-top:8px;"><span>Remover barra translúcida do fundo<span class="slide-backdrop-note" style="color:var(--warn);font-size:11.5px;"></span></span><input type="checkbox" class="slide-hide-backdrop" data-slot="' + slide.slot + '" ' + (slide.hideCardBackdrop ? 'checked' : '') + ' /></label>' +
           (showPhotoField ? (
             '<div style="margin-top:10px; padding:10px; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid var(--border);">' +
               '<label style="margin-top:0;">Enquadramento da Foto</label>' +
@@ -843,7 +1025,7 @@ object LanWebPageHtml {
           ) : '') +
           (showTextField ? (
             '<div style="margin-top:10px; padding:10px; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid var(--border);">' +
-              '<label style="margin-top:0;">Texto / Lembrete</label>' +
+              '<label style="margin-top:0;">Lembrete</label>' +
               '<textarea class="slide-reminder" data-slot="' + slide.slot + '">' + escapeHtml(slide.reminderText || '') + '</textarea>' +
               '<label>Efeito de Entrada do Texto</label>' +
               '<select class="slide-reminder-anim" data-slot="' + slide.slot + '">' + optionsHtml(appState.textAnimStyles, slide.reminderAnimStyle || 'apple_words') + '</select>' +
@@ -853,12 +1035,17 @@ object LanWebPageHtml {
           '<div class="chips">' + gadgetChips + '</div>' +
         '</div>';
       }).join('');
+      syncSlideBackdropLock();
     }
 
     function onSlideTypeChanged(slot, newType) {
       const slide = (appState.settings.slideConfigs || []).find(s => s.slot === slot);
       if (slide) {
         slide.screenType = newType;
+        if (newType !== 'civil_defense') {
+          const cdIds = new Set((appState.gadgetOptions || []).filter(g => g.civilDefenseOnly).map(g => g.id));
+          slide.gadgetIds = (slide.gadgetIds || []).filter(id => !cdIds.has(id));
+        }
         renderSlides(appState.settings.slideConfigs);
       }
     }
@@ -971,6 +1158,111 @@ object LanWebPageHtml {
       });
     }
 
+    const dayLabels = [{d:1,l:'Dom'},{d:2,l:'Seg'},{d:3,l:'Ter'},{d:4,l:'Qua'},{d:5,l:'Qui'},{d:6,l:'Sex'},{d:7,l:'Sáb'}];
+
+    function renderProfiles(profiles) {
+      const host = document.getElementById('profilesContainer');
+      if (!host) return;
+      if (!profiles.length) {
+        host.innerHTML = '<p class="sub">Nenhum perfil configurado. Clique em "+ Novo Perfil" para criar.</p>';
+        return;
+      }
+      host.innerHTML = profiles.map((p, idx) => {
+        const dayChips = dayLabels.map(item => {
+          const sel = (p.daysOfWeek || []).includes(item.d) ? 'selected' : '';
+          return '<span class="chip ' + sel + '" onclick="toggleProfileDay(' + idx + ',' + item.d + ')">' + item.l + '</span>';
+        }).join('');
+        const slotChips = [1,2,3,4,5,6].map(slot => {
+          const sel = (p.enabledSlots || []).includes(slot) ? 'selected' : '';
+          return '<span class="chip ' + sel + '" onclick="toggleProfileSlot(' + idx + ',' + slot + ')">Tela ' + slot + '</span>';
+        }).join('');
+        return '<div class="time-box" style="margin-top:8px;">' +
+          '<div class="time-box-head">' +
+            '<input type="text" value="' + escapeHtml(p.name) + '" onchange="updateProfileField(' + idx + ',\'name\',this.value)" style="max-width:220px;" />' +
+            '<div class="row" style="gap:6px;">' +
+              '<label class="row" style="margin:0;gap:4px;cursor:pointer;"><input type="checkbox" ' + (p.enabled ? 'checked' : '') + ' onchange="updateProfileField(' + idx + ',\'enabled\',this.checked)" /><span>Ativo</span></label>' +
+              '<button type="button" class="btn btn-sm btn-danger" onclick="removeTimeProfile(' + idx + ')">Remover</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="grid-3">' +
+            '<div><label style="margin-top:0;">Início (HH:MM)</label><input type="text" value="' + escapeHtml(p.startTime || '07:00') + '" onchange="updateProfileField(' + idx + ',\'startTime\',this.value)" /></div>' +
+            '<div><label style="margin-top:0;">Fim (HH:MM)</label><input type="text" value="' + escapeHtml(p.endTime || '18:00') + '" onchange="updateProfileField(' + idx + ',\'endTime\',this.value)" /></div>' +
+            '<div><label style="margin-top:0;">Aparência</label><select onchange="updateProfileField(' + idx + ',\'dashboardLayout\',this.value)">' + optionsHtml([{id:'',label:'(Manter atual)'}].concat(appState.layoutOptions || []), p.dashboardLayout || '') + '</select></div>' +
+          '</div>' +
+          '<label>Dias da semana</label><div class="chips">' + dayChips + '</div>' +
+          '<label>Telas que rodam neste perfil (vazio = padrão)</label><div class="chips">' + slotChips + '</div>' +
+        '</div>';
+      }).join('');
+    }
+
+    function addTimeProfile() {
+      appState.settings.timeProfiles = appState.settings.timeProfiles || [];
+      appState.settings.timeProfiles.push({
+        id: 'profile_' + Date.now(),
+        name: 'Novo Perfil',
+        enabled: true,
+        daysOfWeek: [2,3,4,5,6],
+        startTime: '08:00',
+        endTime: '18:00',
+        dashboardLayout: '',
+        enabledSlots: [1,2]
+      });
+      renderProfiles(appState.settings.timeProfiles);
+    }
+
+    function removeTimeProfile(idx) {
+      appState.settings.timeProfiles.splice(idx, 1);
+      renderProfiles(appState.settings.timeProfiles);
+    }
+
+    function updateProfileField(idx, field, val) {
+      const p = (appState.settings.timeProfiles || [])[idx];
+      if (p) p[field] = val;
+    }
+
+    function toggleProfileDay(idx, d) {
+      const p = (appState.settings.timeProfiles || [])[idx];
+      if (!p) return;
+      p.daysOfWeek = p.daysOfWeek || [];
+      const i = p.daysOfWeek.indexOf(d);
+      if (i >= 0) p.daysOfWeek.splice(i, 1); else p.daysOfWeek.push(d);
+      renderProfiles(appState.settings.timeProfiles);
+    }
+
+    function toggleProfileSlot(idx, slot) {
+      const p = (appState.settings.timeProfiles || [])[idx];
+      if (!p) return;
+      p.enabledSlots = p.enabledSlots || [];
+      const i = p.enabledSlots.indexOf(slot);
+      if (i >= 0) p.enabledSlots.splice(i, 1); else p.enabledSlots.push(slot);
+      renderProfiles(appState.settings.timeProfiles);
+    }
+
+    async function exportBackupJson() {
+      const res = await fetch('/api/backup');
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'smart-deck-backup-1.5.1.json';
+      a.click();
+      document.getElementById('saveStatus').textContent = 'Backup exportado com sucesso!';
+    }
+
+    async function importBackupJson(files) {
+      if (!files || !files.length) return;
+      const text = await files[0].text();
+      document.getElementById('saveStatus').textContent = 'Restaurando backup...';
+      const res = await fetch('/api/restore', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: text
+      });
+      const data = await res.json();
+      document.getElementById('saveStatus').textContent = data.message || data.error || 'Backup restaurado!';
+      await loadState();
+    }
+
     async function saveAllToPhone(silent) {
       const dynColors = [
         document.getElementById('dynColor0').value,
@@ -990,15 +1282,27 @@ object LanWebPageHtml {
         hideSystemBars: document.getElementById('hideSystemBars').checked,
         hideAllCardBackdrops: document.getElementById('hideAllCardBackdrops').checked,
         touchLockEnabled: document.getElementById('touchLockEnabled').checked,
+        burnInProtection: document.getElementById('burnInProtection').checked,
         slideshowAutoRotate: document.getElementById('slideshowAutoRotate').checked,
         sleepScheduleEnabled: document.getElementById('sleepScheduleEnabled').checked,
         sleepStartTime: timePickers.sleepStart.hm24,
         sleepEndTime: timePickers.sleepEnd.hm24,
         sleepBrightness: (parseInt(document.getElementById('sleepBrightness').value, 10) || 2) / 100.0,
+        autoAmbientLightingTest: document.getElementById('autoAmbientLightingTest') ? document.getElementById('autoAmbientLightingTest').checked : false,
+        alertSoundsEnabled: document.getElementById('alertSoundsEnabled').checked,
+        civilDefenseSoundEnabled: document.getElementById('civilDefenseSoundEnabled').checked,
+        calendarSoundEnabled: document.getElementById('calendarSoundEnabled').checked,
+        batterySaverEnabled: document.getElementById('batterySaverEnabled').checked,
+        batterySaverThresholdPercent: parseInt(document.getElementById('batterySaverThresholdPercent').value, 10) || 20,
+        profilesEnabled: document.getElementById('profilesEnabled').checked,
+        timeProfiles: (appState && appState.settings && appState.settings.timeProfiles) ? appState.settings.timeProfiles : [],
+        remoteHostingTestEnabled: document.getElementById('remoteHostingTestEnabled') ? document.getElementById('remoteHostingTestEnabled').checked : false,
+        remoteUpnpEnabled: document.getElementById('remoteUpnpEnabled') ? document.getElementById('remoteUpnpEnabled').checked : false,
+        remotePinCode: document.getElementById('remotePinCode') ? document.getElementById('remotePinCode').value.trim() : '',
         newsRegionQuery: document.getElementById('newsRegionQuery').value,
         windyApiKey: document.getElementById('windyApiKey').value.trim(),
         windyModel: document.getElementById('windyModel').value,
-        satelliteZoomLevel: parseInt(document.getElementById('satelliteZoomLevel').value, 10) || 10,
+        satelliteZoomLevel: parseInt(document.getElementById('satelliteZoomLevel').value, 10) || 7,
         satelliteMapStyle: document.getElementById('satelliteMapStyle').value,
         slideConfigs: collectSlideConfigs()
       };
@@ -1013,6 +1317,47 @@ object LanWebPageHtml {
         document.getElementById('saveStatus').textContent = data.message || data.error || 'Salvo!';
         await loadState();
       }
+    }
+
+    async function uploadWallpaperPhoto(files) {
+      if (!files || !files.length) return;
+      const file = files[0];
+      document.getElementById('saveStatus').textContent = 'Analisando cores da foto...';
+      const b64 = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+      const res = await fetch('/api/wallpaper/upload', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ fileName: file.name, dataBase64: b64 })
+      });
+      const data = await res.json();
+      document.getElementById('saveStatus').textContent = data.message || data.error || 'Foto atualizada!';
+      await loadState();
+    }
+
+    async function clearWallpaperPhoto() {
+      await fetch('/api/wallpaper/clear', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+      document.getElementById('saveStatus').textContent = 'Foto removida.';
+      await loadState();
+    }
+
+    async function regenerateRemoteCreds() {
+      const res = await fetch('/api/remote/regenerate', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+      const data = await res.json();
+      if (data.ok) {
+        document.getElementById('saveStatus').textContent = 'Novo token remoto gerado!';
+        await loadState();
+      }
+    }
+
+    function openRemoteClient() {
+      const t = document.getElementById('remoteTopicVal').value;
+      const k = document.getElementById('remoteTokenVal').value;
+      window.open('/remote-client.html#topic=' + encodeURIComponent(t) + '&token=' + encodeURIComponent(k), '_blank');
     }
 
     function renderCities() {
@@ -1146,6 +1491,97 @@ object LanWebPageHtml {
 
     document.getElementById('eventDate').valueAsDate = new Date();
     loadState();
+  </script>
+</body>
+</html>
+    """.trimIndent()
+
+    fun buildRemoteClientHtml(): String = """
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Deck Beta 1.5.1 · Controle Remoto</title>
+  <style>
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#060a12; color:#f8fafc; padding:16px; }
+    .box { max-width:560px; margin:0 auto; background:#0f172a; border:1px solid rgba(148,163,184,0.22); border-radius:16px; padding:18px; }
+    h1 { margin:0 0 6px; font-size:20px; }
+    .sub { color:#94a3b8; font-size:13px; margin:0 0 14px; }
+    label { display:block; font-size:12px; color:#94a3b8; margin-top:10px; margin-bottom:4px; }
+    input { width:100%; box-sizing:border-box; padding:10px; border-radius:10px; border:1px solid rgba(148,163,184,0.25); background:#1e293b; color:#f8fafc; }
+    .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    button { padding:10px 14px; border-radius:10px; border:1px solid rgba(56,189,248,0.4); background:rgba(56,189,248,0.18); color:#38bdf8; font-weight:700; cursor:pointer; }
+    .status { margin-top:12px; padding:10px; border-radius:10px; background:rgba(255,255,255,0.04); font-size:13px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Smart Deck Remoto (Beta 1.5.1)</h1>
+    <p class="sub">Controle o painel mesmo fora da rede Wi-Fi local usando Tópico, Token e PIN (se configurado).</p>
+    <label>Tópico</label><input id="topic" type="text" placeholder="smartdeck-..." />
+    <label>Token</label><input id="token" type="password" placeholder="Token secreto" />
+    <label>PIN de Segurança (opcional)</label><input id="pin" type="password" inputmode="numeric" maxlength="8" placeholder="Digite o PIN se ativo no aparelho" />
+    <div class="row">
+      <button onclick="connectRemote()">Conectar</button>
+      <button onclick="sendCmd('get_state')">Atualizar Status</button>
+      <button onclick="sendCmd('sleep_toggle')">Alternar Dormir</button>
+      <button onclick="sendCmd('touch_lock_toggle')">Alternar Cadeado</button>
+      <button onclick="sendCmd('refresh_weather')">Atualizar Clima</button>
+    </div>
+    <div class="row">
+      <button onclick="sendCmd('slide_focus', {slot:1})">Tela 1</button>
+      <button onclick="sendCmd('slide_focus', {slot:2})">Tela 2</button>
+      <button onclick="sendCmd('slide_focus', {slot:3})">Tela 3</button>
+      <button onclick="sendCmd('slide_focus', {slot:4})">Tela 4</button>
+      <button onclick="sendCmd('slide_focus', {slot:5})">Tela 5</button>
+      <button onclick="sendCmd('slide_focus', {slot:6})">Tela 6</button>
+    </div>
+    <div class="status" id="statusOut">Aguardando conexão...</div>
+  </div>
+  <script>
+    let es = null;
+    function readHash() {
+      const h = (location.hash || '').replace(/^#/, '');
+      const p = new URLSearchParams(h);
+      if (p.get('topic')) document.getElementById('topic').value = p.get('topic');
+      if (p.get('token')) document.getElementById('token').value = p.get('token');
+    }
+    function connectRemote() {
+      const t = document.getElementById('topic').value.trim();
+      if (!t) return;
+      if (es) es.close();
+      es = new EventSource('https://ntfy.sh/' + encodeURIComponent(t + '_resp') + '/sse');
+      es.onmessage = (ev) => {
+        try {
+          const outer = JSON.parse(ev.data);
+          const inner = JSON.parse(outer.message || '{}');
+          if (inner.ok === false && inner.error) {
+            document.getElementById('statusOut').textContent = 'Erro: ' + inner.error;
+          } else if (inner.state && inner.state.weather) {
+            const w = inner.state.weather;
+            document.getElementById('statusOut').textContent = w.cityName + ': ' + Math.round(w.currentTempC) + '°C (' + w.condition + ') · Dormir: ' + (inner.state.sleepModeActiveNow ? 'Sim' : 'Não');
+          } else {
+            document.getElementById('statusOut').textContent = 'Resposta: ' + (inner.action || inner.type || 'OK');
+          }
+        } catch (e) {}
+      };
+      sendCmd('get_state');
+    }
+    async function sendCmd(action, payload) {
+      const t = document.getElementById('topic').value.trim();
+      const k = document.getElementById('token').value.trim();
+      const pin = document.getElementById('pin').value.trim();
+      if (!t || !k) { document.getElementById('statusOut').textContent = 'Informe tópico e token.'; return; }
+      const id = String(Date.now());
+      await fetch('https://ntfy.sh/' + encodeURIComponent(t), {
+        method: 'POST',
+        body: JSON.stringify({ id: id, token: k, pin: pin, action: action, payload: payload || {} })
+      });
+      document.getElementById('statusOut').textContent = 'Comando enviado: ' + action;
+    }
+    readHash();
+    if (document.getElementById('topic').value && document.getElementById('token').value) connectRemote();
   </script>
 </body>
 </html>

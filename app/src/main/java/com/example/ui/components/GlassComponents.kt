@@ -44,6 +44,7 @@ fun SmartGlassCard(
     onClick: (() -> Unit)? = null,
     accentBorder: Color? = null,
     allowBackdropOverride: Boolean = true,
+    contentPadding: androidx.compose.ui.unit.Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val extra = LocalSmartDeckColors.current
@@ -54,19 +55,22 @@ fun SmartGlassCard(
         modifier
     }
 
+    val isFrostedGlass = extra.layoutStyle == com.example.data.local.prefs.DashboardLayoutStyle.VIDRO_IPHONE && !extra.isNightDimmed
+    val borderWidth = if (isFrostedGlass) 1.35.dp else 1.dp
+
     Surface(
         modifier = baseModifier,
         shape = MaterialTheme.shapes.medium,
         color = if (hideBackdrop) Color.Transparent else extra.glassSurface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = if (hideBackdrop) null else BorderStroke(
-            width = 1.dp,
+            width = borderWidth,
             color = accentBorder ?: extra.glassBorder
         ),
-        tonalElevation = if (hideBackdrop) 0.dp else 2.dp
+        tonalElevation = if (hideBackdrop || isFrostedGlass) 0.dp else 2.dp
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(contentPadding),
             content = content
         )
     }

@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -48,7 +49,9 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Umbrella
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -73,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.DateTimeUtils
@@ -88,6 +92,7 @@ import com.example.data.local.prefs.SlideTransitionStyle
 import com.example.data.remote.server.LanServerState
 import com.example.data.remote.weather.WeatherMapper
 import com.example.data.remote.weather.WeatherSnapshot
+import com.example.system.BatteryStatus
 import com.example.ui.components.AnimatedWeatherIcon
 import com.example.ui.components.HiddenSlidingTopBar
 import com.example.ui.components.LocalHideContentBackdrop
@@ -95,10 +100,12 @@ import com.example.ui.components.MetricChip
 import com.example.ui.components.SmartGlassCard
 import com.example.ui.components.StyledClockDisplay
 import com.example.ui.theme.OutfitFontFamily
+import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
 import com.example.ui.viewmodel.ClockUiState
 import com.example.ui.viewmodel.SatelliteUiState
+import com.example.ui.viewmodel.VisualAlertCue
 import com.example.ui.viewmodel.WeatherUiState
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -119,7 +126,11 @@ fun DashboardScreen(
     onSetTouchLock: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     satelliteState: SatelliteUiState = SatelliteUiState.Loading,
-    onUpdateSatellitePrefs: (mapStyle: String?, zoomLevel: Int?) -> Unit = { _, _ -> }
+    onUpdateSatellitePrefs: (mapStyle: String?, zoomLevel: Int?) -> Unit = { _, _ -> },
+    batteryStatus: BatteryStatus? = null,
+    isPowerSavingActive: Boolean = false,
+    discreetVisualAlertCue: VisualAlertCue? = null,
+    onDismissVisualAlertCue: () -> Unit = {}
 ) {
     val enabledSlides = remember(settings.slideConfigs) {
         settings.slideConfigs
@@ -258,9 +269,12 @@ fun DashboardScreen(
                     }
                 }
         ) {
+            val burnInX = if (settings.burnInProtection) clock.burnInOffsetX else 0
+            val burnInY = if (settings.burnInProtection) clock.burnInOffsetY else 0
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .offset { IntOffset(burnInX, burnInY) }
                     .padding(
                         horizontal = if (isWide) 14.dp else 10.dp,
                         vertical = if (compactHeight) 6.dp else 10.dp
@@ -305,21 +319,23 @@ fun DashboardScreen(
                     ) { slide ->
                         val hideBackdrop = settings.hideAllCardBackdrops || slide.hideCardBackdrop
                         CompositionLocalProvider(LocalHideContentBackdrop provides hideBackdrop) {
-                            SlideStageLayout(
-                                slide = slide,
-                                clock = clock,
-                                settings = settings,
-                                sleepModeActive = sleepModeActive,
-                                weatherState = weatherState,
-                                satelliteState = satelliteState,
-                                weatherSnapshot = weatherSnapshot,
-                                calendarEvents = calendarEvents,
-                                newsArticles = newsArticles,
-                                newsRotationIndex = newsRotationIndex,
-                                isWide = isWide,
-                                compactHeight = compactHeight,
-                                onUpdateSatellitePrefs = onUpdateSatellitePrefs
-                            )
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                SlideStageLayout(
+                                    slide = slide,
+                                    clock = clock,
+                                    settings = settings,
+                                    sleepModeActive = sleepModeActive,
+                                    weatherState = weatherState,
+                                    satelliteState = satelliteState,
+                                    weatherSnapshot = weatherSnapshot,
+                                    calendarEvents = calendarEvents,
+                                    newsArticles = newsArticles,
+                                    newsRotationIndex = newsRotationIndex,
+                                    isWide = isWide,
+                                    compactHeight = compactHeight,
+                                    onUpdateSatellitePrefs = onUpdateSatellitePrefs
+                                )
+                            }
                         }
                     }
                 }
@@ -406,13 +422,60 @@ fun DashboardScreen(
             }
         }
 
-        // Hidden sliding top overlay bar (IP left | Touch Lock center | Slide Name right)
+        // Discreet visual alert banner for Civil Defense or due Calendar reminders
+        AnimatedVisibility(
+            visible = discreetVisualAlertCue != null && !isTopBarVisible,
+            enter = fadeIn(tween(260)) + slideInVertically(tween(280)) { -it / 2 },
+            exit = fadeOut(tween(260)) + slideOutVertically(tween(260)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(top = 12.dp, start = 14.dp, end = 14.dp)
+        ) {
+            val cue = discreetVisualAlertCue
+            if (cue != null) {
+                val cueTint = if (cue.isCivilDefense) StatusDanger else StatusWarning
+                Surface(
+                    onClick = onDismissVisualAlertCue,
+                    shape = CircleShape,
+                    color = Color(0xFF0A101D).copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, cueTint.copy(alpha = 0.70f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.testTag("discreet_visual_alert_cue")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (cue.isCivilDefense) Icons.Rounded.WarningAmber else Icons.Rounded.NotificationsActive,
+                            contentDescription = cue.title,
+                            tint = cueTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "${cue.title}: ${cue.message}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Hidden sliding top overlay bar (IP left | Touch Lock center | Battery + Slide Name right)
         HiddenSlidingTopBar(
             visible = isTopBarVisible,
             lanServerState = lanServerState,
             activeSlideLabel = activeSlide.screenType.label,
             sleepModeActive = sleepModeActive,
             touchLockEnabled = touchLockEnabled,
+            batteryStatus = batteryStatus,
+            isPowerSavingActive = isPowerSavingActive,
             onOpenIpGuide = {
                 barInteractionNonce += 1
                 onOpenIpGuide()
@@ -578,6 +641,25 @@ private fun SlideStageLayout(
                         windyModel = settings.windyModel,
                         onSelectMapStyle = { styleId -> onUpdateSatellitePrefs(styleId, null) },
                         onSelectZoomLevel = { z -> onUpdateSatellitePrefs(null, z) }
+                    )
+                }
+                SlideScreenType.CIVIL_DEFENSE -> {
+                    CivilDefenseSlideContent(
+                        slide = slide,
+                        clock = clock,
+                        weatherState = weatherState,
+                        weatherSnapshot = weatherSnapshot,
+                        sleepModeActive = sleepModeActive,
+                        compactHeight = compactHeight
+                    )
+                }
+                SlideScreenType.WEATHER_INDICES -> {
+                    WeatherIndicesSlideContent(
+                        clock = clock,
+                        weatherState = weatherState,
+                        weatherSnapshot = weatherSnapshot,
+                        sleepModeActive = sleepModeActive,
+                        compactHeight = compactHeight
                     )
                 }
             }

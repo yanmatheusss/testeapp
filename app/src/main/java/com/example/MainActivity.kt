@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val nightActive by viewModel.isNightModeCurrentlyActive.collectAsStateWithLifecycle()
             val sleepActive by viewModel.isSleepModeCurrentlyActive.collectAsStateWithLifecycle()
+            val ambientBrightness by viewModel.ambientBrightnessOverride.collectAsStateWithLifecycle()
 
             LaunchedEffect(settings.keepScreenOn) {
                 if (settings.keepScreenOn) {
@@ -58,13 +59,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(settings.brightnessLevel, settings.sleepBrightness, nightActive, sleepActive) {
+            LaunchedEffect(
+                settings.brightnessLevel,
+                settings.sleepBrightness,
+                nightActive,
+                sleepActive,
+                ambientBrightness
+            ) {
                 val lp = window.attributes
                 lp.screenBrightness = when {
                     sleepActive -> settings.sleepBrightness.coerceIn(0.01f, 0.20f)
                     nightActive && settings.brightnessLevel < 0f -> 0.12f
                     nightActive && settings.brightnessLevel > 0.25f -> 0.15f
                     settings.brightnessLevel >= 0.05f -> settings.brightnessLevel.coerceIn(0.05f, 1.0f)
+                    ambientBrightness != null -> (ambientBrightness ?: 0.5f).coerceIn(0.15f, 0.90f)
                     else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 }
                 window.attributes = lp

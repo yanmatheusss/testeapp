@@ -20,6 +20,9 @@ enum class DashboardLayoutStyle(val id: String, val label: String, val subtitle:
     CLARA("clara", "Clara", "Visual claro, limpo e luminoso para o dia"),
     ESCURA("escura", "Escura", "OLED profundo para máxima economia de bateria"),
     MODERNA("moderna", "Moderna", "Painel vidro translúcido com brilho suave"),
+    ALEGRE("alegre", "Alegre", "Cores vibrantes, alegres e solares para animar o ambiente"),
+    CLIMA_INTELIGENTE("clima_inteligente", "Clima Vivo (Dinâmico)", "Fundo sutil e gradual que muda conforme sol, chuva, noite ou tempestade"),
+    VIDRO_IPHONE("vidro_iphone", "Vidro (Estilo iPhone)", "Cartões em vidro fosco sobre sua foto com cores e ícones adaptativos"),
     CORES_DINAMICAS("cores_dinamicas", "Cores em Movimento", "Fundo vivo animado com as cores que você escolher"),
     MODIFICADA("modificada", "Modificada", "Layout adaptável claro/escuro por horário")
 }
@@ -38,14 +41,16 @@ enum class OrientationMode(val id: String, val label: String) {
 
 enum class SlideScreenType(val id: String, val label: String) {
     CLOCK_WEATHER("clock_weather", "Relógio e Tempo"),
-    WEATHER_ONLY("weather_only", "Clima (Previsão + Defesa Civil)"),
-    SATELLITE_LIVE("satellite_live", "Satélite Ao Vivo (Infravermelho)"),
+    WEATHER_ONLY("weather_only", "Clima"),
+    CIVIL_DEFENSE("civil_defense", "Defesa Civil"),
+    SATELLITE_LIVE("satellite_live", "Satélite"),
     PHOTO_GIF("photo_gif", "Fotos ou GIF"),
     CALENDAR("calendar", "Calendário e Agenda"),
-    CLOCK_ONLY("clock_only", "Apenas Relógio"),
-    TEXT_REMINDER("text_reminder", "Texto / Lembrete"),
+    CLOCK_ONLY("clock_only", "Relógio"),
+    TEXT_REMINDER("text_reminder", "Lembrete"),
     NEWS_LOCAL("news_local", "Notícias Locais"),
-    SOLAR_LIVE("solar_live", "Nascer & Pôr do Sol + Lua")
+    SOLAR_LIVE("solar_live", "Pôr do Sol"),
+    WEATHER_INDICES("weather_indices", "Índices do tempo")
 }
 
 enum class ClockStyle(val id: String, val label: String) {
@@ -82,13 +87,82 @@ enum class GadgetPosition(val id: String, val label: String) {
     TOP("top", "Superior")
 }
 
-enum class SlideGadgetOption(val id: String, val label: String) {
+enum class SlideGadgetOption(
+    val id: String,
+    val label: String,
+    val civilDefenseOnly: Boolean = false
+) {
     CLOCK_MINI("clock_mini", "Hora / Relógio"),
     WEATHER_METRICS("weather_metrics", "Métricas Clima"),
     HOURLY_MINI("hourly_mini", "Previsão 6 Horas"),
     CALENDAR_UPCOMING("calendar_upcoming", "Próximos Eventos"),
     SUN_UV("sun_uv", "Sol & UV"),
-    NEWS_TICKER("news_ticker", "Notícia Rápida")
+    NEWS_TICKER("news_ticker", "Notícia Rápida"),
+    WEATHER_ANIMATION("weather_anim", "Animação do Tempo"),
+    CD_ALERT_MAP("cd_alert_map", "Mapa do Aviso", civilDefenseOnly = true),
+    CD_DURATION_DAYS("cd_duration_days", "Duração em Dias", civilDefenseOnly = true),
+    CD_HIGHLIGHTS("cd_highlights", "Destaques do Alerta", civilDefenseOnly = true),
+    CD_ANIMATIONS("cd_animations", "Animações Defesa Civil", civilDefenseOnly = true)
+}
+
+data class TimeProfileRule(
+    val id: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val daysOfWeek: List<Int> = listOf(1, 2, 3, 4, 5, 6, 7),
+    val startTime: String = "07:00",
+    val endTime: String = "18:00",
+    val dashboardLayout: String = "",
+    val enabledSlots: List<Int> = emptyList()
+)
+
+data class BackupCityRecord(
+    val name: String,
+    val region: String,
+    val country: String,
+    val latitude: Double,
+    val longitude: Double,
+    val isSelected: Boolean
+)
+
+data class BackupRestorePayload(
+    val settings: PanelSettings,
+    val cities: List<BackupCityRecord>
+)
+
+object ProfileScheduleEvaluator {
+    fun resolveActiveProfile(
+        settings: PanelSettings,
+        calendar: java.util.Calendar = java.util.Calendar.getInstance()
+    ): TimeProfileRule? {
+        if (!settings.profilesEnabled) return null
+        val day = calendar.get(java.util.Calendar.DAY_OF_WEEK) // 1=Sun..7=Sat
+        val nowMinutes = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 +
+            calendar.get(java.util.Calendar.MINUTE)
+        return settings.timeProfiles.firstOrNull { rule ->
+            rule.enabled &&
+                (rule.daysOfWeek.isEmpty() || day in rule.daysOfWeek) &&
+                isMinuteInWindow(nowMinutes, rule.startTime, rule.endTime)
+        }
+    }
+
+    fun isMinuteInWindow(nowMinutes: Int, startHm: String, endHm: String): Boolean {
+        val start = parseHmMinutes(startHm) ?: return false
+        val end = parseHmMinutes(endHm) ?: return false
+        return if (start <= end) {
+            nowMinutes in start..end
+        } else {
+            nowMinutes >= start || nowMinutes <= end
+        }
+    }
+
+    private fun parseHmMinutes(hm: String): Int? {
+        val parts = hm.trim().split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+        val m = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+        return h * 60 + m
+    }
 }
 
 enum class SatelliteMapStyle(val id: String, val label: String) {
@@ -133,7 +207,7 @@ data class PanelSettings(
     val nightEndTime: String = "06:00",
     val use24HourFormat: Boolean = true,
     val hideAllCardBackdrops: Boolean = false,
-    val burnInProtection: Boolean = false,
+    val burnInProtection: Boolean = true,
     val autoStartOnBoot: Boolean = false,
     val crashRecoveryEnabled: Boolean = true,
     val refreshIntervalMinutes: Int = 2,
@@ -148,8 +222,24 @@ data class PanelSettings(
     val windyApiKey: String = "",
     val windyModel: String = "gfs",
     val satelliteShowRadarOverlay: Boolean = true,
-    val satelliteZoomLevel: Int = 10,
+    val satelliteZoomLevel: Int = 7,
     val satelliteMapStyle: String = SatelliteMapStyle.INFRA.id,
+    val autoAmbientLightingTest: Boolean = false,
+    val wallpaperPhotoPath: String = "",
+    val wallpaperDominantHex: String = "#38BDF8",
+    val wallpaperIsLight: Boolean = false,
+    val remoteHostingTestEnabled: Boolean = false,
+    val remoteRelayTopic: String = "",
+    val remoteAccessToken: String = "",
+    val remoteUpnpEnabled: Boolean = true,
+    val remotePinCode: String = "",
+    val alertSoundsEnabled: Boolean = true,
+    val civilDefenseSoundEnabled: Boolean = true,
+    val calendarSoundEnabled: Boolean = true,
+    val batterySaverEnabled: Boolean = true,
+    val batterySaverThresholdPercent: Int = 20,
+    val profilesEnabled: Boolean = false,
+    val timeProfiles: List<TimeProfileRule> = defaultTimeProfiles(),
     val lanServerPort: Int = 8765,
     val activeScreenRoute: String = "dashboard",
     val slideshowAutoRotate: Boolean = true,
@@ -161,6 +251,29 @@ data class PanelSettings(
         const val MAX_SLIDES = 6
         const val MAX_GADGETS_PER_SLIDE = 3
         val DEFAULT_DYNAMIC_COLORS = listOf("#0EA5E9", "#7C3AED", "#EC4899")
+
+        fun defaultTimeProfiles(): List<TimeProfileRule> = listOf(
+            TimeProfileRule(
+                id = "workday_morning",
+                name = "Dias úteis · Manhã",
+                enabled = true,
+                daysOfWeek = listOf(2, 3, 4, 5, 6),
+                startTime = "06:30",
+                endTime = "12:00",
+                dashboardLayout = "",
+                enabledSlots = listOf(1, 3, 5)
+            ),
+            TimeProfileRule(
+                id = "weekend_night",
+                name = "Fim de semana / Madrugada",
+                enabled = true,
+                daysOfWeek = listOf(1, 7),
+                startTime = "22:00",
+                endTime = "08:00",
+                dashboardLayout = "",
+                enabledSlots = listOf(4, 6)
+            )
+        )
 
         fun defaultSlides(): List<PanelSlideConfig> = listOf(
             PanelSlideConfig(
@@ -266,6 +379,22 @@ class SettingsDataStore(private val context: Context) {
         val SAT_RADAR_OVERLAY = booleanPreferencesKey("sat_radar_overlay")
         val SAT_ZOOM_LEVEL = intPreferencesKey("sat_zoom_level")
         val SAT_MAP_STYLE = stringPreferencesKey("sat_map_style")
+        val AUTO_AMBIENT_LIGHT_TEST = booleanPreferencesKey("auto_ambient_light_test")
+        val WALLPAPER_PHOTO_PATH = stringPreferencesKey("wallpaper_photo_path")
+        val WALLPAPER_DOMINANT_HEX = stringPreferencesKey("wallpaper_dominant_hex")
+        val WALLPAPER_IS_LIGHT = booleanPreferencesKey("wallpaper_is_light")
+        val REMOTE_HOSTING_TEST_ENABLED = booleanPreferencesKey("remote_hosting_test_enabled")
+        val REMOTE_RELAY_TOPIC = stringPreferencesKey("remote_relay_topic")
+        val REMOTE_ACCESS_TOKEN = stringPreferencesKey("remote_access_token")
+        val REMOTE_UPNP_ENABLED = booleanPreferencesKey("remote_upnp_enabled")
+        val REMOTE_PIN_CODE = stringPreferencesKey("remote_pin_code")
+        val ALERT_SOUNDS_ENABLED = booleanPreferencesKey("alert_sounds_enabled")
+        val CIVIL_DEFENSE_SOUND_ENABLED = booleanPreferencesKey("civil_defense_sound_enabled")
+        val CALENDAR_SOUND_ENABLED = booleanPreferencesKey("calendar_sound_enabled")
+        val BATTERY_SAVER_ENABLED = booleanPreferencesKey("battery_saver_enabled")
+        val BATTERY_SAVER_THRESHOLD = intPreferencesKey("battery_saver_threshold")
+        val PROFILES_ENABLED = booleanPreferencesKey("profiles_enabled")
+        val TIME_PROFILES_JSON = stringPreferencesKey("time_profiles_json")
         val LAN_SERVER_PORT = intPreferencesKey("lan_server_port")
         val ACTIVE_SCREEN_ROUTE = stringPreferencesKey("active_screen_route")
         val SLIDESHOW_AUTO_ROTATE = booleanPreferencesKey("slideshow_auto_rotate")
@@ -275,6 +404,8 @@ class SettingsDataStore(private val context: Context) {
         val BETA_V1002_MIGRATED = booleanPreferencesKey("beta_v1002_migrated")
         val BETA_V103_MIGRATED = booleanPreferencesKey("beta_v103_migrated")
         val BETA_V135_SAT_ZOOM_MIGRATED = booleanPreferencesKey("beta_v135_sat_zoom_migrated")
+        val BETA_V140_MIGRATED = booleanPreferencesKey("beta_v140_migrated")
+        val BETA_V150_MIGRATED = booleanPreferencesKey("beta_v150_migrated")
         val SLIDE_CONFIGS_JSON = stringPreferencesKey("slide_configs_json")
         val CACHED_WEATHER_JSON = stringPreferencesKey("cached_weather_json")
         val CACHED_WEATHER_CITY = stringPreferencesKey("cached_weather_city")
@@ -323,7 +454,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.NIGHT_END_TIME] = safeNightEnd
             prefs[Keys.USE_24H_FORMAT] = updated.use24HourFormat
             prefs[Keys.HIDE_ALL_CARD_BACKDROPS] = updated.hideAllCardBackdrops
-            prefs[Keys.BURN_IN_PROTECTION] = false
+            prefs[Keys.BURN_IN_PROTECTION] = updated.burnInProtection
             prefs[Keys.AUTO_START_ON_BOOT] = updated.autoStartOnBoot
             prefs[Keys.CRASH_RECOVERY] = updated.crashRecoveryEnabled
             prefs[Keys.REFRESH_INTERVAL] = updated.refreshIntervalMinutes.coerceIn(1, 60)
@@ -340,6 +471,22 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.SAT_RADAR_OVERLAY] = updated.satelliteShowRadarOverlay
             prefs[Keys.SAT_ZOOM_LEVEL] = updated.satelliteZoomLevel.coerceIn(4, 13)
             prefs[Keys.SAT_MAP_STYLE] = sanitizeSatelliteStyle(updated.satelliteMapStyle)
+            prefs[Keys.AUTO_AMBIENT_LIGHT_TEST] = updated.autoAmbientLightingTest
+            prefs[Keys.WALLPAPER_PHOTO_PATH] = updated.wallpaperPhotoPath.trim()
+            prefs[Keys.WALLPAPER_DOMINANT_HEX] = sanitizeSingleHex(updated.wallpaperDominantHex, "#38BDF8")
+            prefs[Keys.WALLPAPER_IS_LIGHT] = updated.wallpaperIsLight
+            prefs[Keys.REMOTE_HOSTING_TEST_ENABLED] = updated.remoteHostingTestEnabled
+            prefs[Keys.REMOTE_RELAY_TOPIC] = updated.remoteRelayTopic.trim()
+            prefs[Keys.REMOTE_ACCESS_TOKEN] = updated.remoteAccessToken.trim()
+            prefs[Keys.REMOTE_UPNP_ENABLED] = updated.remoteUpnpEnabled
+            prefs[Keys.REMOTE_PIN_CODE] = sanitizePin(updated.remotePinCode)
+            prefs[Keys.ALERT_SOUNDS_ENABLED] = updated.alertSoundsEnabled
+            prefs[Keys.CIVIL_DEFENSE_SOUND_ENABLED] = updated.civilDefenseSoundEnabled
+            prefs[Keys.CALENDAR_SOUND_ENABLED] = updated.calendarSoundEnabled
+            prefs[Keys.BATTERY_SAVER_ENABLED] = updated.batterySaverEnabled
+            prefs[Keys.BATTERY_SAVER_THRESHOLD] = updated.batterySaverThresholdPercent.coerceIn(5, 50)
+            prefs[Keys.PROFILES_ENABLED] = updated.profilesEnabled
+            prefs[Keys.TIME_PROFILES_JSON] = encodeProfilesJson(updated.timeProfiles)
             prefs[Keys.LAN_SERVER_PORT] = updated.lanServerPort
             prefs[Keys.ACTIVE_SCREEN_ROUTE] = sanitizeScreenRoute(updated.activeScreenRoute)
             prefs[Keys.SLIDESHOW_AUTO_ROTATE] = updated.slideshowAutoRotate
@@ -349,6 +496,8 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.BETA_V1002_MIGRATED] = true
             prefs[Keys.BETA_V103_MIGRATED] = true
             prefs[Keys.BETA_V135_SAT_ZOOM_MIGRATED] = true
+            prefs[Keys.BETA_V140_MIGRATED] = true
+            prefs[Keys.BETA_V150_MIGRATED] = true
             prefs[Keys.SLIDE_CONFIGS_JSON] = encodeSlidesJson(clampedSlides)
         }
     }
@@ -398,7 +547,11 @@ class SettingsDataStore(private val context: Context) {
             nightEndTime = storedNightEndTime,
             use24HourFormat = prefs[Keys.USE_24H_FORMAT] ?: true,
             hideAllCardBackdrops = prefs[Keys.HIDE_ALL_CARD_BACKDROPS] ?: false,
-            burnInProtection = false,
+            burnInProtection = if (prefs[Keys.BETA_V150_MIGRATED] == true) {
+                prefs[Keys.BURN_IN_PROTECTION] ?: true
+            } else {
+                true
+            },
             autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: false,
             crashRecoveryEnabled = prefs[Keys.CRASH_RECOVERY] ?: true,
             refreshIntervalMinutes = if (migrated) (prefs[Keys.REFRESH_INTERVAL] ?: 2) else 2,
@@ -415,11 +568,27 @@ class SettingsDataStore(private val context: Context) {
             satelliteShowRadarOverlay = prefs[Keys.SAT_RADAR_OVERLAY] ?: true,
             satelliteZoomLevel = run {
                 val rawZoom = prefs[Keys.SAT_ZOOM_LEVEL]
-                val satZoomMigrated = prefs[Keys.BETA_V135_SAT_ZOOM_MIGRATED] ?: false
-                val effective = if (!satZoomMigrated && (rawZoom == null || rawZoom == 5 || rawZoom == 8)) 10 else (rawZoom ?: 10)
+                val migrated140 = prefs[Keys.BETA_V140_MIGRATED] ?: false
+                val effective = if (!migrated140 && (rawZoom == null || rawZoom == 10 || rawZoom == 5 || rawZoom == 8)) 7 else (rawZoom ?: 7)
                 effective.coerceIn(4, 13)
             },
             satelliteMapStyle = sanitizeSatelliteStyle(prefs[Keys.SAT_MAP_STYLE]),
+            autoAmbientLightingTest = prefs[Keys.AUTO_AMBIENT_LIGHT_TEST] ?: false,
+            wallpaperPhotoPath = prefs[Keys.WALLPAPER_PHOTO_PATH] ?: "",
+            wallpaperDominantHex = sanitizeSingleHex(prefs[Keys.WALLPAPER_DOMINANT_HEX], "#38BDF8"),
+            wallpaperIsLight = prefs[Keys.WALLPAPER_IS_LIGHT] ?: false,
+            remoteHostingTestEnabled = prefs[Keys.REMOTE_HOSTING_TEST_ENABLED] ?: false,
+            remoteRelayTopic = prefs[Keys.REMOTE_RELAY_TOPIC] ?: "",
+            remoteAccessToken = prefs[Keys.REMOTE_ACCESS_TOKEN] ?: "",
+            remoteUpnpEnabled = prefs[Keys.REMOTE_UPNP_ENABLED] ?: true,
+            remotePinCode = sanitizePin(prefs[Keys.REMOTE_PIN_CODE]),
+            alertSoundsEnabled = prefs[Keys.ALERT_SOUNDS_ENABLED] ?: true,
+            civilDefenseSoundEnabled = prefs[Keys.CIVIL_DEFENSE_SOUND_ENABLED] ?: true,
+            calendarSoundEnabled = prefs[Keys.CALENDAR_SOUND_ENABLED] ?: true,
+            batterySaverEnabled = prefs[Keys.BATTERY_SAVER_ENABLED] ?: true,
+            batterySaverThresholdPercent = (prefs[Keys.BATTERY_SAVER_THRESHOLD] ?: 20).coerceIn(5, 50),
+            profilesEnabled = prefs[Keys.PROFILES_ENABLED] ?: false,
+            timeProfiles = decodeProfilesJson(prefs[Keys.TIME_PROFILES_JSON]),
             lanServerPort = prefs[Keys.LAN_SERVER_PORT] ?: 8765,
             activeScreenRoute = sanitizeScreenRoute(prefs[Keys.ACTIVE_SCREEN_ROUTE]),
             slideshowAutoRotate = prefs[Keys.SLIDESHOW_AUTO_ROTATE] ?: true,
@@ -437,7 +606,225 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    private fun encodeSlidesJson(slides: List<PanelSlideConfig>): String {
+    fun encodeSlidesJson(slides: List<PanelSlideConfig>): String =
+        SettingsBackupCodec.encodeSlidesJson(normalizeSlides(slides))
+
+    fun decodeSlidesJson(raw: String?): List<PanelSlideConfig> =
+        normalizeSlides(SettingsBackupCodec.decodeSlidesJson(raw))
+
+    fun encodeProfilesJson(profiles: List<TimeProfileRule>): String =
+        SettingsBackupCodec.encodeProfilesJson(profiles)
+
+    fun decodeProfilesJson(raw: String?): List<TimeProfileRule> =
+        SettingsBackupCodec.decodeProfilesJson(raw)
+
+    private fun normalizeSlides(list: List<PanelSlideConfig>): List<PanelSlideConfig> =
+        SettingsBackupCodec.normalizeSlides(list)
+
+    private fun sanitizeHexColors(raw: List<String>): List<String> =
+        SettingsBackupCodec.sanitizeHexColors(raw)
+
+    private fun decodeHexColors(raw: String?): List<String> =
+        SettingsBackupCodec.decodeHexColors(raw)
+
+    private fun sanitizeSingleHex(raw: String?, fallback: String): String =
+        SettingsBackupCodec.sanitizeSingleHex(raw, fallback)
+
+    private fun sanitizeScreenRoute(raw: String?): String {
+        return if (raw in VALID_SCREEN_ROUTES) raw!! else "dashboard"
+    }
+
+    private fun sanitizeHm(raw: String?, fallback: String): String =
+        SettingsBackupCodec.sanitizeHm(raw, fallback)
+
+    private fun sanitizePin(raw: String?): String =
+        SettingsBackupCodec.sanitizePin(raw)
+
+    private fun sanitizeSatelliteStyle(raw: String?): String =
+        SettingsBackupCodec.sanitizeSatelliteStyle(raw)
+
+    companion object {
+        val VALID_SCREEN_ROUTES = setOf(
+            "dashboard",
+            "lan_server"
+        )
+    }
+}
+
+object SettingsBackupCodec {
+    fun encodeBackupJson(
+        settings: PanelSettings,
+        cities: List<BackupCityRecord>
+    ): String {
+        val root = JSONObject()
+        root.put("backupFormat", "smart_deck_backup_v1")
+        root.put("appVersion", "Beta 1.5.1")
+        root.put("exportedAtMs", System.currentTimeMillis())
+
+        val s = JSONObject()
+            .put("dashboardLayout", settings.dashboardLayout.id)
+            .put("themeMode", settings.themeMode.id)
+            .put("accentPaletteId", settings.accentPaletteId)
+            .put("dynamicBgColors", JSONArray(sanitizeHexColors(settings.dynamicBgColors)))
+            .put("dynamicBgSpeed", settings.dynamicBgSpeed)
+            .put("keepScreenOn", settings.keepScreenOn)
+            .put("hideSystemBars", settings.hideSystemBars)
+            .put("orientationMode", settings.orientationMode.id)
+            .put("brightnessLevel", settings.brightnessLevel.toDouble())
+            .put("autoNightMode", settings.autoNightMode)
+            .put("nightStartTime", settings.nightStartTime)
+            .put("nightEndTime", settings.nightEndTime)
+            .put("use24HourFormat", settings.use24HourFormat)
+            .put("hideAllCardBackdrops", settings.hideAllCardBackdrops)
+            .put("burnInProtection", settings.burnInProtection)
+            .put("autoStartOnBoot", settings.autoStartOnBoot)
+            .put("crashRecoveryEnabled", settings.crashRecoveryEnabled)
+            .put("refreshIntervalMinutes", settings.refreshIntervalMinutes)
+            .put("showSecondsInClock", settings.showSecondsInClock)
+            .put("isPermanentPanelMode", settings.isPermanentPanelMode)
+            .put("sleepModeManualActive", settings.sleepModeManualActive)
+            .put("sleepScheduleEnabled", settings.sleepScheduleEnabled)
+            .put("sleepStartTime", settings.sleepStartTime)
+            .put("sleepEndTime", settings.sleepEndTime)
+            .put("sleepBrightness", settings.sleepBrightness.toDouble())
+            .put("newsRegionQuery", settings.newsRegionQuery)
+            .put("windyApiKey", settings.windyApiKey)
+            .put("windyModel", settings.windyModel)
+            .put("satelliteShowRadarOverlay", settings.satelliteShowRadarOverlay)
+            .put("satelliteZoomLevel", settings.satelliteZoomLevel)
+            .put("satelliteMapStyle", settings.satelliteMapStyle)
+            .put("autoAmbientLightingTest", settings.autoAmbientLightingTest)
+            .put("wallpaperPhotoPath", settings.wallpaperPhotoPath)
+            .put("wallpaperDominantHex", settings.wallpaperDominantHex)
+            .put("wallpaperIsLight", settings.wallpaperIsLight)
+            .put("remoteHostingTestEnabled", settings.remoteHostingTestEnabled)
+            .put("remoteRelayTopic", settings.remoteRelayTopic)
+            .put("remoteAccessToken", settings.remoteAccessToken)
+            .put("remoteUpnpEnabled", settings.remoteUpnpEnabled)
+            .put("remotePinCode", settings.remotePinCode)
+            .put("alertSoundsEnabled", settings.alertSoundsEnabled)
+            .put("civilDefenseSoundEnabled", settings.civilDefenseSoundEnabled)
+            .put("calendarSoundEnabled", settings.calendarSoundEnabled)
+            .put("batterySaverEnabled", settings.batterySaverEnabled)
+            .put("batterySaverThresholdPercent", settings.batterySaverThresholdPercent)
+            .put("profilesEnabled", settings.profilesEnabled)
+            .put("timeProfiles", JSONArray(encodeProfilesJson(settings.timeProfiles)))
+            .put("lanServerPort", settings.lanServerPort)
+            .put("slideshowAutoRotate", settings.slideshowAutoRotate)
+            .put("slides", JSONArray(encodeSlidesJson(settings.slideConfigs)))
+        root.put("settings", s)
+
+        val citiesArr = JSONArray()
+        cities.forEach { c ->
+            citiesArr.put(
+                JSONObject()
+                    .put("name", c.name)
+                    .put("region", c.region)
+                    .put("country", c.country)
+                    .put("latitude", c.latitude)
+                    .put("longitude", c.longitude)
+                    .put("isSelected", c.isSelected)
+            )
+        }
+        root.put("cities", citiesArr)
+        return root.toString(2)
+    }
+
+    fun parseBackupPayload(rawJson: String, fallback: PanelSettings = PanelSettings()): BackupRestorePayload {
+        val root = JSONObject(rawJson.trim())
+        val s = root.optJSONObject("settings") ?: root
+
+        val nightStart = sanitizeHm(s.optString("nightStartTime"), fallback.nightStartTime)
+        val nightEnd = sanitizeHm(s.optString("nightEndTime"), fallback.nightEndTime)
+        val slidesRaw = s.optJSONArray("slides")?.toString()
+        val profilesRaw = s.optJSONArray("timeProfiles")?.toString()
+        val dynArr = s.optJSONArray("dynamicBgColors")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it) }
+        } ?: fallback.dynamicBgColors
+
+        val parsedSettings = fallback.copy(
+            dashboardLayout = DashboardLayoutStyle.entries.find { it.id == s.optString("dashboardLayout") }
+                ?: fallback.dashboardLayout,
+            themeMode = ThemeMode.entries.find { it.id == s.optString("themeMode") }
+                ?: fallback.themeMode,
+            accentPaletteId = s.optString("accentPaletteId").ifBlank { fallback.accentPaletteId },
+            dynamicBgColors = sanitizeHexColors(dynArr),
+            dynamicBgSpeed = s.optString("dynamicBgSpeed").takeIf { it in setOf("lenta", "suave", "vibrante") }
+                ?: fallback.dynamicBgSpeed,
+            keepScreenOn = s.optBoolean("keepScreenOn", fallback.keepScreenOn),
+            hideSystemBars = s.optBoolean("hideSystemBars", fallback.hideSystemBars),
+            orientationMode = OrientationMode.entries.find { it.id == s.optString("orientationMode") }
+                ?: fallback.orientationMode,
+            brightnessLevel = s.optDouble("brightnessLevel", fallback.brightnessLevel.toDouble()).toFloat(),
+            autoNightMode = s.optBoolean("autoNightMode", fallback.autoNightMode),
+            nightStartTime = nightStart,
+            nightEndTime = nightEnd,
+            nightStartHour = nightStart.substringBefore(":").toIntOrNull()?.coerceIn(0, 23) ?: fallback.nightStartHour,
+            nightEndHour = nightEnd.substringBefore(":").toIntOrNull()?.coerceIn(0, 23) ?: fallback.nightEndHour,
+            use24HourFormat = s.optBoolean("use24HourFormat", fallback.use24HourFormat),
+            hideAllCardBackdrops = s.optBoolean("hideAllCardBackdrops", fallback.hideAllCardBackdrops),
+            burnInProtection = s.optBoolean("burnInProtection", fallback.burnInProtection),
+            autoStartOnBoot = s.optBoolean("autoStartOnBoot", fallback.autoStartOnBoot),
+            crashRecoveryEnabled = s.optBoolean("crashRecoveryEnabled", fallback.crashRecoveryEnabled),
+            refreshIntervalMinutes = s.optInt("refreshIntervalMinutes", fallback.refreshIntervalMinutes).coerceIn(1, 60),
+            showSecondsInClock = s.optBoolean("showSecondsInClock", fallback.showSecondsInClock),
+            isPermanentPanelMode = s.optBoolean("isPermanentPanelMode", fallback.isPermanentPanelMode),
+            sleepModeManualActive = s.optBoolean("sleepModeManualActive", fallback.sleepModeManualActive),
+            sleepScheduleEnabled = s.optBoolean("sleepScheduleEnabled", fallback.sleepScheduleEnabled),
+            sleepStartTime = sanitizeHm(s.optString("sleepStartTime"), fallback.sleepStartTime),
+            sleepEndTime = sanitizeHm(s.optString("sleepEndTime"), fallback.sleepEndTime),
+            sleepBrightness = s.optDouble("sleepBrightness", fallback.sleepBrightness.toDouble()).toFloat().coerceIn(0.01f, 0.35f),
+            newsRegionQuery = s.optString("newsRegionQuery", fallback.newsRegionQuery).trim(),
+            windyApiKey = s.optString("windyApiKey", fallback.windyApiKey).trim(),
+            windyModel = s.optString("windyModel", fallback.windyModel).trim().ifBlank { "gfs" },
+            satelliteShowRadarOverlay = s.optBoolean("satelliteShowRadarOverlay", fallback.satelliteShowRadarOverlay),
+            satelliteZoomLevel = s.optInt("satelliteZoomLevel", fallback.satelliteZoomLevel).coerceIn(4, 13),
+            satelliteMapStyle = sanitizeSatelliteStyle(s.optString("satelliteMapStyle", fallback.satelliteMapStyle)),
+            autoAmbientLightingTest = s.optBoolean("autoAmbientLightingTest", fallback.autoAmbientLightingTest),
+            wallpaperPhotoPath = s.optString("wallpaperPhotoPath", fallback.wallpaperPhotoPath).trim(),
+            wallpaperDominantHex = sanitizeSingleHex(s.optString("wallpaperDominantHex"), fallback.wallpaperDominantHex),
+            wallpaperIsLight = s.optBoolean("wallpaperIsLight", fallback.wallpaperIsLight),
+            remoteHostingTestEnabled = s.optBoolean("remoteHostingTestEnabled", fallback.remoteHostingTestEnabled),
+            remoteRelayTopic = s.optString("remoteRelayTopic", fallback.remoteRelayTopic).trim(),
+            remoteAccessToken = s.optString("remoteAccessToken", fallback.remoteAccessToken).trim(),
+            remoteUpnpEnabled = s.optBoolean("remoteUpnpEnabled", fallback.remoteUpnpEnabled),
+            remotePinCode = sanitizePin(s.optString("remotePinCode", fallback.remotePinCode)),
+            alertSoundsEnabled = s.optBoolean("alertSoundsEnabled", fallback.alertSoundsEnabled),
+            civilDefenseSoundEnabled = s.optBoolean("civilDefenseSoundEnabled", fallback.civilDefenseSoundEnabled),
+            calendarSoundEnabled = s.optBoolean("calendarSoundEnabled", fallback.calendarSoundEnabled),
+            batterySaverEnabled = s.optBoolean("batterySaverEnabled", fallback.batterySaverEnabled),
+            batterySaverThresholdPercent = s.optInt("batterySaverThresholdPercent", fallback.batterySaverThresholdPercent).coerceIn(5, 50),
+            profilesEnabled = s.optBoolean("profilesEnabled", fallback.profilesEnabled),
+            timeProfiles = if (profilesRaw != null) decodeProfilesJson(profilesRaw) else fallback.timeProfiles,
+            lanServerPort = s.optInt("lanServerPort", fallback.lanServerPort).coerceIn(1024, 65535),
+            slideshowAutoRotate = s.optBoolean("slideshowAutoRotate", fallback.slideshowAutoRotate),
+            slideConfigs = if (slidesRaw != null) normalizeSlides(decodeSlidesJson(slidesRaw)) else fallback.slideConfigs
+        )
+
+        val citiesArr = root.optJSONArray("cities")
+        val cities = mutableListOf<BackupCityRecord>()
+        if (citiesArr != null) {
+            for (i in 0 until citiesArr.length()) {
+                val c = citiesArr.optJSONObject(i) ?: continue
+                val name = c.optString("name").trim()
+                val lat = c.optDouble("latitude", Double.NaN)
+                val lon = c.optDouble("longitude", Double.NaN)
+                if (name.isNotBlank() && !lat.isNaN() && !lon.isNaN()) {
+                    cities += BackupCityRecord(
+                        name = name,
+                        region = c.optString("region").trim(),
+                        country = c.optString("country").trim(),
+                        latitude = lat.coerceIn(-85.0, 85.0),
+                        longitude = lon.coerceIn(-180.0, 180.0),
+                        isSelected = c.optBoolean("isSelected", false)
+                    )
+                }
+            }
+        }
+        return BackupRestorePayload(settings = parsedSettings, cities = cities)
+    }
+
+    fun encodeSlidesJson(slides: List<PanelSlideConfig>): String {
         val arr = JSONArray()
         normalizeSlides(slides).forEach { s ->
             val gadgets = JSONArray()
@@ -466,19 +853,24 @@ class SettingsDataStore(private val context: Context) {
         return arr.toString()
     }
 
-    private fun decodeSlidesJson(raw: String?): List<PanelSlideConfig> {
+    fun decodeSlidesJson(raw: String?): List<PanelSlideConfig> {
         if (raw.isNullOrBlank()) return PanelSettings.defaultSlides()
         return runCatching {
             val arr = JSONArray(raw)
             val parsed = mutableListOf<PanelSlideConfig>()
             for (i in 0 until minOf(arr.length(), PanelSettings.MAX_SLIDES)) {
                 val obj = arr.optJSONObject(i) ?: continue
+                val rawType = obj.optString("screenType")
+                val screenType = SlideScreenType.entries.find { it.id == rawType }
+                    ?: if (rawType == "alexa_active") SlideScreenType.NEWS_LOCAL else SlideScreenType.CLOCK_WEATHER
+
                 val gadgetsArr = obj.optJSONArray("gadgetIds")
                 val gadgets = mutableListOf<String>()
                 if (gadgetsArr != null) {
                     for (g in 0 until minOf(gadgetsArr.length(), PanelSettings.MAX_GADGETS_PER_SLIDE)) {
                         val id = gadgetsArr.optString(g)
-                        if (SlideGadgetOption.entries.any { it.id == id } && id !in gadgets) {
+                        val opt = SlideGadgetOption.entries.find { it.id == id }
+                        if (opt != null && (!opt.civilDefenseOnly || screenType == SlideScreenType.CIVIL_DEFENSE) && id !in gadgets) {
                             gadgets.add(id)
                         }
                     }
@@ -495,10 +887,6 @@ class SettingsDataStore(private val context: Context) {
                 if (legacyMedia.isNotBlank() && legacyMedia !in mediaList) {
                     mediaList.add(0, legacyMedia)
                 }
-
-                val rawType = obj.optString("screenType")
-                val screenType = SlideScreenType.entries.find { it.id == rawType }
-                    ?: if (rawType == "alexa_active") SlideScreenType.NEWS_LOCAL else SlideScreenType.CLOCK_WEATHER
 
                 parsed.add(
                     PanelSlideConfig(
@@ -528,7 +916,7 @@ class SettingsDataStore(private val context: Context) {
         }.getOrElse { PanelSettings.defaultSlides() }
     }
 
-    private fun normalizeSlides(list: List<PanelSlideConfig>): List<PanelSlideConfig> {
+    fun normalizeSlides(list: List<PanelSlideConfig>): List<PanelSlideConfig> {
         val defaults = PanelSettings.defaultSlides()
         val bySlot = list.associateBy { it.slot }
         val normalized = (1..PanelSettings.MAX_SLIDES).map { slot ->
@@ -536,7 +924,10 @@ class SettingsDataStore(private val context: Context) {
             found.copy(
                 slot = slot,
                 durationSeconds = found.durationSeconds.coerceIn(10, 3600),
-                gadgetIds = found.gadgetIds.filter { gid -> SlideGadgetOption.entries.any { it.id == gid } }
+                gadgetIds = found.gadgetIds.filter { gid ->
+                    val opt = SlideGadgetOption.entries.find { it.id == gid }
+                    opt != null && (!opt.civilDefenseOnly || found.screenType == SlideScreenType.CIVIL_DEFENSE)
+                }
                     .distinct()
                     .take(PanelSettings.MAX_GADGETS_PER_SLIDE),
                 mediaUrls = found.mediaUrls.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(12)
@@ -549,7 +940,59 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    private fun decodeHexColors(raw: String?): List<String> {
+    fun encodeProfilesJson(profiles: List<TimeProfileRule>): String {
+        val arr = JSONArray()
+        profiles.take(8).forEachIndexed { index, p ->
+            val daysArr = JSONArray()
+            p.daysOfWeek.filter { it in 1..7 }.distinct().forEach { daysArr.put(it) }
+            val slotsArr = JSONArray()
+            p.enabledSlots.filter { it in 1..PanelSettings.MAX_SLIDES }.distinct().forEach { slotsArr.put(it) }
+            arr.put(
+                JSONObject()
+                    .put("id", p.id.ifBlank { "profile_${index + 1}" })
+                    .put("name", p.name.ifBlank { "Perfil ${index + 1}" })
+                    .put("enabled", p.enabled)
+                    .put("daysOfWeek", daysArr)
+                    .put("startTime", sanitizeHm(p.startTime, "07:00"))
+                    .put("endTime", sanitizeHm(p.endTime, "18:00"))
+                    .put("dashboardLayout", p.dashboardLayout)
+                    .put("enabledSlots", slotsArr)
+            )
+        }
+        return arr.toString()
+    }
+
+    fun decodeProfilesJson(raw: String?): List<TimeProfileRule> {
+        if (raw.isNullOrBlank()) return PanelSettings.defaultTimeProfiles()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val parsed = mutableListOf<TimeProfileRule>()
+            for (i in 0 until minOf(arr.length(), 8)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val dArr = obj.optJSONArray("daysOfWeek")
+                val days = if (dArr != null) {
+                    (0 until dArr.length()).mapNotNull { idx -> dArr.optInt(idx, -1).takeIf { it in 1..7 } }.distinct()
+                } else listOf(1, 2, 3, 4, 5, 6, 7)
+                val sArr = obj.optJSONArray("enabledSlots")
+                val slots = if (sArr != null) {
+                    (0 until sArr.length()).mapNotNull { idx -> sArr.optInt(idx, -1).takeIf { it in 1..PanelSettings.MAX_SLIDES } }.distinct()
+                } else emptyList()
+                parsed += TimeProfileRule(
+                    id = obj.optString("id").ifBlank { "profile_${i + 1}" },
+                    name = obj.optString("name").ifBlank { "Perfil ${i + 1}" },
+                    enabled = obj.optBoolean("enabled", true),
+                    daysOfWeek = days.ifEmpty { listOf(1, 2, 3, 4, 5, 6, 7) },
+                    startTime = sanitizeHm(obj.optString("startTime"), "07:00"),
+                    endTime = sanitizeHm(obj.optString("endTime"), "18:00"),
+                    dashboardLayout = obj.optString("dashboardLayout").trim(),
+                    enabledSlots = slots
+                )
+            }
+            if (parsed.isEmpty()) PanelSettings.defaultTimeProfiles() else parsed
+        }.getOrElse { PanelSettings.defaultTimeProfiles() }
+    }
+
+    fun decodeHexColors(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return PanelSettings.DEFAULT_DYNAMIC_COLORS
         return runCatching {
             val arr = JSONArray(raw)
@@ -558,7 +1001,7 @@ class SettingsDataStore(private val context: Context) {
         }.getOrElse { PanelSettings.DEFAULT_DYNAMIC_COLORS }
     }
 
-    private fun sanitizeHexColors(raw: List<String>): List<String> {
+    fun sanitizeHexColors(raw: List<String>): List<String> {
         val valid = raw.map { it.trim().uppercase() }
             .filter { Regex("^#[0-9A-F]{6}$").matches(it) }
             .distinct()
@@ -566,28 +1009,26 @@ class SettingsDataStore(private val context: Context) {
         return if (valid.size >= 2) valid else PanelSettings.DEFAULT_DYNAMIC_COLORS
     }
 
-    private fun sanitizeScreenRoute(raw: String?): String {
-        return if (raw in VALID_SCREEN_ROUTES) raw!! else "dashboard"
+    fun sanitizeSingleHex(raw: String?, fallback: String): String {
+        val clean = raw?.trim()?.uppercase().orEmpty()
+        return if (Regex("^#[0-9A-F]{6}$").matches(clean)) clean else fallback
     }
 
-    private fun sanitizeHm(raw: String?, fallback: String): String {
+    fun sanitizeHm(raw: String?, fallback: String): String {
         val trimmed = raw?.trim().orEmpty()
         return if (Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(trimmed)) trimmed else fallback
     }
 
-    private fun sanitizeSatelliteStyle(raw: String?): String {
+    fun sanitizePin(raw: String?): String {
+        return raw?.filter { it.isDigit() }?.take(8).orEmpty()
+    }
+
+    fun sanitizeSatelliteStyle(raw: String?): String {
         val clean = raw?.trim()?.lowercase().orEmpty()
         return when (clean) {
             SatelliteMapStyle.IR_MONO.id, "clouds" -> SatelliteMapStyle.IR_MONO.id
             SatelliteMapStyle.INFRA.id -> SatelliteMapStyle.INFRA.id
             else -> SatelliteMapStyle.INFRA.id
         }
-    }
-
-    companion object {
-        val VALID_SCREEN_ROUTES = setOf(
-            "dashboard",
-            "lan_server"
-        )
     }
 }

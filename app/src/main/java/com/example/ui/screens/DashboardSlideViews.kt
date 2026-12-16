@@ -15,6 +15,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,8 +41,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Umbrella
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WbTwilight
@@ -61,8 +66,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -84,16 +93,20 @@ import com.example.data.local.prefs.ImageFitMode
 import com.example.data.local.prefs.PanelSlideConfig
 import com.example.data.local.prefs.SlideGadgetOption
 import com.example.data.local.prefs.TextAnimStyle
+import com.example.data.remote.weather.AlertSeverity
 import com.example.data.remote.weather.WeatherMapper
 import com.example.data.remote.weather.WeatherSnapshot
+import com.example.ui.components.AnimatedWeatherIcon
 import com.example.ui.components.AutoFitSingleLineText
 import com.example.ui.components.CalendarEmblemIcon
+import com.example.ui.components.CivilDefenseShieldIcon
 import com.example.ui.components.ClockEmblemIcon
 import com.example.ui.components.ClockPeriodBadge
 import com.example.ui.components.LocalHideContentBackdrop
 import com.example.ui.components.MetricChip
 import com.example.ui.components.NewsEmblemIcon
 import com.example.ui.components.SmartGlassCard
+import com.example.ui.components.WeatherAmbientOverlay
 import com.example.ui.theme.LocalSmartDeckColors
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.viewmodel.ClockUiState
@@ -133,7 +146,8 @@ fun SlideGadgetRack(
                                 weatherSnapshot = weatherSnapshot,
                                 calendarEvents = calendarEvents,
                                 newsArticles = newsArticles,
-                                newsRotationIndex = newsRotationIndex
+                                newsRotationIndex = newsRotationIndex,
+                                sleepModeActive = sleepModeActive
                             )
                         }
                     }
@@ -157,7 +171,8 @@ fun SlideGadgetRack(
                             weatherSnapshot = weatherSnapshot,
                             calendarEvents = calendarEvents,
                             newsArticles = newsArticles,
-                            newsRotationIndex = newsRotationIndex
+                            newsRotationIndex = newsRotationIndex,
+                            sleepModeActive = sleepModeActive
                         )
                     }
                 }
@@ -189,7 +204,8 @@ private fun SingleGadgetCard(
     weatherSnapshot: WeatherSnapshot?,
     calendarEvents: List<CalendarEventEntity>,
     newsArticles: List<NewsArticleEntity>,
-    newsRotationIndex: Int
+    newsRotationIndex: Int,
+    sleepModeActive: Boolean
 ) {
     when (gadget) {
         SlideGadgetOption.CLOCK_MINI -> {
@@ -474,6 +490,295 @@ private fun SingleGadgetCard(
                     )
                 } else {
                     Text("Sincronizando notícias locais...", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        SlideGadgetOption.WEATHER_ANIMATION -> {
+            SmartGlassCard(modifier = Modifier.fillMaxWidth().testTag("gadget_weather_animation")) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                ) {
+                    if (weatherSnapshot != null && !sleepModeActive) {
+                        WeatherAmbientOverlay(
+                            weatherCode = weatherSnapshot.weatherCode,
+                            isDay = weatherSnapshot.isDay,
+                            animated = true,
+                            sleepModeActive = false,
+                            emphasisMultiplier = 1.15f,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (weatherSnapshot != null) {
+                            AnimatedWeatherIcon(
+                                weatherCode = weatherSnapshot.weatherCode,
+                                isDay = weatherSnapshot.isDay,
+                                size = 40.dp,
+                                animated = !sleepModeActive
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Atmosfera ao Vivo",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "${weatherSnapshot.currentTempC.roundToInt()}°C · ${WeatherMapper.describeDetailedStatus(weatherSnapshot)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Chuva ${weatherSnapshot.rainProbabilityNow}% · Vento ${weatherSnapshot.windSpeedKmh.roundToInt()} km/h",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Animação do Tempo aguardando previsão...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        SlideGadgetOption.CD_ALERT_MAP -> {
+            val alert = weatherSnapshot?.alerts?.firstOrNull { it.isCivilDefense || it.severity != AlertSeverity.INFO }
+            val tint = if (sleepModeActive) Color(0xFF991B1B) else Color(0xFFEF4444)
+            SmartGlassCard(modifier = Modifier.fillMaxWidth().testTag("gadget_cd_alert_map")) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Map, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "Mapa do Aviso",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tint
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (sleepModeActive) Color(0xFF0A0D12) else Color(0xFF0B1424))
+                ) {
+                    val lat = weatherSnapshot?.latitude ?: -15.79
+                    val lon = weatherSnapshot?.longitude ?: -47.88
+                    val pts = alert?.polygonPoints.orEmpty()
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val gridCol = Color.White.copy(alpha = 0.08f)
+                        for (i in 1..3) {
+                            drawLine(gridCol, Offset(0f, h * i / 4f), Offset(w, h * i / 4f), 1f)
+                            drawLine(gridCol, Offset(w * i / 4f, 0f), Offset(w * i / 4f, h), 1f)
+                        }
+                        if (pts.size >= 3) {
+                            val minLat = minOf(pts.minOf { it.first }, lat) - 0.15
+                            val maxLat = maxOf(pts.maxOf { it.first }, lat) + 0.15
+                            val minLon = minOf(pts.minOf { it.second }, lon) - 0.15
+                            val maxLon = maxOf(pts.maxOf { it.second }, lon) + 0.15
+                            val latSpan = (maxLat - minLat).coerceAtLeast(0.4)
+                            val lonSpan = (maxLon - minLon).coerceAtLeast(0.4)
+                            fun toOffset(pLat: Double, pLon: Double): Offset {
+                                val x = (((pLon - minLon) / lonSpan) * w).toFloat().coerceIn(8f, w - 8f)
+                                val y = (h - (((pLat - minLat) / latSpan) * h)).toFloat().coerceIn(8f, h - 8f)
+                                return Offset(x, y)
+                            }
+                            val polyPath = Path().apply {
+                                val first = toOffset(pts.first().first, pts.first().second)
+                                moveTo(first.x, first.y)
+                                pts.drop(1).forEach { (pLat, pLon) ->
+                                    val pt = toOffset(pLat, pLon)
+                                    lineTo(pt.x, pt.y)
+                                }
+                                close()
+                            }
+                            drawPath(polyPath, tint.copy(alpha = 0.34f))
+                            drawPath(polyPath, tint.copy(alpha = 0.85f), style = Stroke(width = 2.5f))
+                            val cityOff = toOffset(lat, lon)
+                            drawCircle(Color.White, radius = 5f, center = cityOff)
+                            drawCircle(tint, radius = 3.5f, center = cityOff)
+                        } else if (alert != null) {
+                            drawCircle(tint.copy(alpha = 0.28f), radius = h * 0.36f, center = Offset(w / 2f, h / 2f))
+                            drawCircle(tint.copy(alpha = 0.85f), radius = h * 0.36f, center = Offset(w / 2f, h / 2f), style = Stroke(width = 2f))
+                            drawCircle(Color.White, radius = 4.5f, center = Offset(w / 2f, h / 2f))
+                        } else {
+                            drawCircle(Color(0xFF10B981).copy(alpha = 0.25f), radius = h * 0.28f, center = Offset(w / 2f, h / 2f))
+                            drawCircle(Color(0xFF10B981), radius = 4.5f, center = Offset(w / 2f, h / 2f))
+                        }
+                    }
+                    Text(
+                        text = when {
+                            alert != null && alert.affectedStatesLabel.isNotBlank() ->
+                                "${weatherSnapshot?.cityName.orEmpty()} (${alert.affectedStatesLabel})"
+                            alert != null -> "Área em alerta · ${weatherSnapshot?.cityName.orEmpty()}"
+                            else -> "Região sem alertas · ${weatherSnapshot?.cityName.orEmpty()}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        SlideGadgetOption.CD_DURATION_DAYS -> {
+            val alert = weatherSnapshot?.alerts?.firstOrNull { it.isCivilDefense || it.severity != AlertSeverity.INFO }
+            val tint = if (sleepModeActive) Color(0xFFB45309) else Color(0xFFF59E0B)
+            SmartGlassCard(modifier = Modifier.fillMaxWidth().testTag("gadget_cd_duration_days")) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.CalendarToday, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+                    Text("Duração do Aviso", style = MaterialTheme.typography.labelLarge, color = tint)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                if (alert != null) {
+                    Text(
+                        text = alert.durationDaysLabel.ifBlank { "Monitoramento contínuo" },
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val span = listOfNotNull(
+                        alert.startedLabel.takeIf { it.isNotBlank() }?.let { "Início: $it" },
+                        alert.expiresLabel.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
+                    Text(
+                        text = span.ifBlank { alert.source },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = "0 dias · Tudo em ordem",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        SlideGadgetOption.CD_HIGHLIGHTS -> {
+            val alert = weatherSnapshot?.alerts?.firstOrNull { it.isCivilDefense || it.severity != AlertSeverity.INFO }
+            SmartGlassCard(modifier = Modifier.fillMaxWidth().testTag("gadget_cd_highlights")) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = Color(0xFFF97316), modifier = Modifier.size(20.dp))
+                    Text("Destaques da Defesa Civil", style = MaterialTheme.typography.labelLarge, color = Color(0xFFF97316))
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                if (alert != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "• ${alert.title}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (alert.instruction.isNotBlank()) {
+                            Text(
+                                text = "• ${alert.instruction}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Nenhum destaque crítico na sua localidade no momento.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        SlideGadgetOption.CD_ANIMATIONS -> {
+            val alert = weatherSnapshot?.alerts?.firstOrNull { it.isCivilDefense || it.severity != AlertSeverity.INFO }
+            val isSevere = alert?.severity == AlertSeverity.SEVERE
+            val beacon = rememberInfiniteTransition(label = "cd_gadget_anim")
+            val pulseScale by beacon.animateFloat(
+                initialValue = 0.90f,
+                targetValue = 1.15f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = if (alert != null) 680 else 1800),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "cd_pulse"
+            )
+            SmartGlassCard(modifier = Modifier.fillMaxWidth().testTag("gadget_cd_animations")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .scale(if (!sleepModeActive) pulseScale else 1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (alert != null) {
+                            CivilDefenseShieldIcon(isSevere = isSevere, size = 36.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = if (sleepModeActive) Color(0xFF15803D) else Color(0xFF10B981),
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (alert != null) "Radar Defesa Civil Ativo" else "Monitoramento em Ordem",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (alert != null) Color(0xFFEF4444) else Color(0xFF10B981)
+                        )
+                        Text(
+                            text = alert?.title ?: "Varredura automática ativa sem ocorrências.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -1029,14 +1334,16 @@ private fun NewsBlockHeadlineList(
             items(newsArticles.size, key = { idx -> "${idx}_${newsArticles[idx].title}" }) { idx ->
                 val art = newsArticles[idx]
                 val isActive = idx == activeIndex
+                val context = LocalContext.current
+                val isNightDimmed = LocalSmartDeckColors.current.isNightDimmed
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = when {
-                        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        isActive -> MaterialTheme.colorScheme.primary.copy(alpha = if (isNightDimmed) 0.10f else 0.18f)
                         hideBackdrop -> Color.Transparent
-                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isNightDimmed) 0.18f else 0.38f)
                     },
-                    border = if (isActive) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)) else null,
+                    border = if (isActive) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isNightDimmed) 0.35f else 0.65f)) else null,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1044,18 +1351,54 @@ private fun NewsBlockHeadlineList(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "${idx + 1}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        if (art.imageUrl.isNotBlank()) {
+                            var thumbFailed by remember(art.imageUrl) { mutableStateOf(false) }
+                            if (!thumbFailed) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(art.imageUrl)
+                                        .size(160, 160)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = art.title,
+                                    contentScale = ContentScale.Crop,
+                                    onError = { thumbFailed = true },
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .alpha(if (isNightDimmed) 0.62f else 1f)
+                                        .testTag("news_headline_thumb_$idx")
                                 )
+                            } else {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${idx + 1}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                         Column(modifier = Modifier.weight(1f)) {

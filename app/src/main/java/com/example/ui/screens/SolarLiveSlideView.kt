@@ -413,7 +413,11 @@ fun SolarLiveSlideContent(
                             Icon(
                                 imageVector = Icons.Rounded.WbSunny,
                                 contentDescription = "Sol do dia",
-                                tint = if (solarState.phase == DaylightPhase.DAYTIME) Color(0xFFFDE047) else Color(0xFFFB923C),
+                                tint = when {
+                                    sleepModeActive -> Color(0xFF9A5B13)
+                                    solarState.phase == DaylightPhase.DAYTIME -> Color(0xFFFDE047)
+                                    else -> Color(0xFFFB923C)
+                                },
                                 modifier = Modifier.size(if (ultraTight) 22.dp else 26.dp)
                             )
                             Column {
@@ -423,7 +427,7 @@ fun SolarLiveSlideContent(
                                         fontFamily = SoraFontFamily,
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = Color.White,
+                                    color = if (sleepModeActive) Color(0xFF94A3B8) else Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -436,7 +440,7 @@ fun SolarLiveSlideContent(
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White.copy(alpha = 0.84f),
+                                    color = if (sleepModeActive) Color(0xFF64748B) else Color.White.copy(alpha = 0.84f),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -452,7 +456,8 @@ fun SolarLiveSlideContent(
                             use24HourFormat = clock.use24HourFormat,
                             nowSecondsOfDayOverride = nowSecondsOfDayOverride,
                             nowMillisOverride = nowMillisOverride,
-                            compact = ultraTight || narrowWidth
+                            compact = ultraTight || narrowWidth,
+                            sleepModeActive = sleepModeActive
                         )
                     }
 
@@ -499,20 +504,22 @@ fun SolarLiveSlideContent(
                             val sunX = cx + rx * cos(angle).toFloat()
                             val sunY = horizonY - ry * sin(angle).toFloat()
 
-                            val horizonScatterColor = when (solarState.phase) {
-                                DaylightPhase.DAYTIME -> if (solarState.sunProgress in 0.20f..0.80f) {
+                            val sleepScale = if (sleepModeActive) 0.24f else 1.0f
+                            val horizonScatterColor = when {
+                                sleepModeActive -> Color(0xFF78350F)
+                                solarState.phase == DaylightPhase.DAYTIME -> if (solarState.sunProgress in 0.20f..0.80f) {
                                     Color(0xFFFDE68A)
                                 } else {
                                     Color(0xFFFB923C)
                                 }
-                                DaylightPhase.BEFORE_SUNRISE -> Color(0xFFF472B6)
-                                DaylightPhase.AFTER_SUNSET -> Color(0xFFEA580C)
+                                solarState.phase == DaylightPhase.BEFORE_SUNRISE -> Color(0xFFF472B6)
+                                else -> Color(0xFFEA580C)
                             }
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        horizonScatterColor.copy(alpha = if (solarState.phase == DaylightPhase.DAYTIME) 0.30f else 0.22f),
-                                        horizonScatterColor.copy(alpha = 0.08f),
+                                        horizonScatterColor.copy(alpha = (if (solarState.phase == DaylightPhase.DAYTIME) 0.30f else 0.22f) * sleepScale),
+                                        horizonScatterColor.copy(alpha = 0.08f * sleepScale),
                                         Color.Transparent
                                     ),
                                     center = Offset(sunX, horizonY),
@@ -533,7 +540,7 @@ fun SolarLiveSlideContent(
                             }
                             drawPath(
                                 path = distantRidgePath,
-                                color = Color(0xFF0A192F).copy(alpha = 0.42f)
+                                color = Color(0xFF0A192F).copy(alpha = if (sleepModeActive) 0.65f else 0.42f)
                             )
 
                             val foregroundHillPath = Path().apply {
@@ -546,15 +553,15 @@ fun SolarLiveSlideContent(
                             }
                             drawPath(
                                 path = foregroundHillPath,
-                                color = Color(0xFF040D1A).copy(alpha = 0.62f)
+                                color = Color(0xFF040D1A).copy(alpha = if (sleepModeActive) 0.82f else 0.62f)
                             )
 
                             drawLine(
                                 brush = Brush.horizontalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        Color.White.copy(alpha = 0.40f),
-                                        Color.White.copy(alpha = 0.40f),
+                                        Color.White.copy(alpha = if (sleepModeActive) 0.12f else 0.40f),
+                                        Color.White.copy(alpha = if (sleepModeActive) 0.12f else 0.40f),
                                         Color.Transparent
                                     )
                                 ),
@@ -576,14 +583,14 @@ fun SolarLiveSlideContent(
                             }
                             drawPath(
                                 path = fullArcPath,
-                                color = Color.White.copy(alpha = 0.24f),
+                                color = Color.White.copy(alpha = if (sleepModeActive) 0.09f else 0.24f),
                                 style = Stroke(
                                     width = 1.6.dp.toPx(),
                                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 10f), 0f)
                                 )
                             )
 
-                            val solarGold = Color(0xFFFBBF24)
+                            val solarGold = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFBBF24)
                             if (solarState.sunProgress > 0f) {
                                 val traversedSteps = (solarState.sunProgress * arcSteps).roundToInt().coerceAtLeast(1)
                                 val traversedPath = Path().apply {
@@ -597,13 +604,17 @@ fun SolarLiveSlideContent(
                                 }
                                 drawPath(
                                     path = traversedPath,
-                                    color = Color(0xFFFDE047).copy(alpha = 0.26f),
+                                    color = (if (sleepModeActive) Color(0xFF78350F) else Color(0xFFFDE047)).copy(alpha = 0.26f * sleepScale),
                                     style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
                                 )
                                 drawPath(
                                     path = traversedPath,
                                     brush = Brush.horizontalGradient(
-                                        colors = listOf(Color(0xFFFB923C), Color(0xFFFDE047))
+                                        colors = if (sleepModeActive) {
+                                            listOf(Color(0xFF7C2D12), Color(0xFF9A5B13))
+                                        } else {
+                                            listOf(Color(0xFFFB923C), Color(0xFFFDE047))
+                                        }
                                     ),
                                     style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                                 )
@@ -613,8 +624,8 @@ fun SolarLiveSlideContent(
                                 drawLine(
                                     brush = Brush.verticalGradient(
                                         colors = listOf(
-                                            Color(0xFFFDE047).copy(alpha = 0.34f),
-                                            Color(0xFFFDE047).copy(alpha = 0.04f)
+                                            solarGold.copy(alpha = 0.34f * sleepScale),
+                                            solarGold.copy(alpha = 0.04f * sleepScale)
                                         ),
                                         startY = sunY,
                                         endY = horizonY
@@ -626,41 +637,43 @@ fun SolarLiveSlideContent(
                                 )
                             }
                             drawCircle(
-                                color = solarGold.copy(alpha = 0.85f),
+                                color = solarGold.copy(alpha = if (sleepModeActive) 0.45f else 0.85f),
                                 radius = 3.6.dp.toPx(),
                                 center = Offset(sunX, horizonY)
                             )
 
+                            val sunriseDotColor = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFDE047)
+                            val sunsetDotColor = if (sleepModeActive) Color(0xFF9A3412) else Color(0xFFFB923C)
                             drawCircle(
-                                color = Color(0xFFFDE047).copy(alpha = 0.25f),
+                                color = sunriseDotColor.copy(alpha = 0.25f * sleepScale),
                                 radius = 8.dp.toPx(),
                                 center = Offset(cx - rx, horizonY)
                             )
                             drawCircle(
-                                color = Color(0xFFFDE047),
+                                color = sunriseDotColor,
                                 radius = 3.8.dp.toPx(),
                                 center = Offset(cx - rx, horizonY)
                             )
                             drawCircle(
-                                color = Color(0xFFFB923C).copy(alpha = 0.25f),
+                                color = sunsetDotColor.copy(alpha = 0.25f * sleepScale),
                                 radius = 8.dp.toPx(),
                                 center = Offset(cx + rx, horizonY)
                             )
                             drawCircle(
-                                color = Color(0xFFFB923C),
+                                color = sunsetDotColor,
                                 radius = 3.8.dp.toPx(),
                                 center = Offset(cx + rx, horizonY)
                             )
 
                             val sunRadius = if (ultraTight) 15.dp.toPx() else 21.dp.toPx()
                             val isDay = solarState.phase == DaylightPhase.DAYTIME
-                            val coronaAlpha = if (isDay) 0.56f else 0.30f
+                            val coronaAlpha = (if (isDay) 0.56f else 0.30f) * sleepScale
 
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        Color(0xFFFDE68A).copy(alpha = coronaAlpha * 0.52f),
-                                        Color(0xFFF97316).copy(alpha = coronaAlpha * 0.22f),
+                                        (if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFDE68A)).copy(alpha = coronaAlpha * 0.52f),
+                                        (if (sleepModeActive) Color(0xFF7C2D12) else Color(0xFFF97316)).copy(alpha = coronaAlpha * 0.22f),
                                         Color.Transparent
                                     ),
                                     center = Offset(sunX, sunY),
@@ -670,45 +683,47 @@ fun SolarLiveSlideContent(
                                 center = Offset(sunX, sunY)
                             )
 
-                            val beamCount = 6
-                            val beamLen = sunRadius * (if (isDay) 3.4f else 2.2f) * breathScale
-                            val beamHalfSpreadRad = Math.toRadians(13.0)
-                            for (b in 0 until beamCount) {
-                                val centerDeg = (b * (360.0 / beamCount)) + beamRot
-                                val centerRad = Math.toRadians(centerDeg)
-                                val a1 = centerRad - beamHalfSpreadRad
-                                val a2 = centerRad + beamHalfSpreadRad
-                                val beamPath = Path().apply {
-                                    moveTo(sunX, sunY)
-                                    lineTo(
-                                        sunX + beamLen * cos(a1).toFloat(),
-                                        sunY + beamLen * sin(a1).toFloat()
+                            if (!sleepModeActive) {
+                                val beamCount = 6
+                                val beamLen = sunRadius * (if (isDay) 3.4f else 2.2f) * breathScale
+                                val beamHalfSpreadRad = Math.toRadians(13.0)
+                                for (b in 0 until beamCount) {
+                                    val centerDeg = (b * (360.0 / beamCount)) + beamRot
+                                    val centerRad = Math.toRadians(centerDeg)
+                                    val a1 = centerRad - beamHalfSpreadRad
+                                    val a2 = centerRad + beamHalfSpreadRad
+                                    val beamPath = Path().apply {
+                                        moveTo(sunX, sunY)
+                                        lineTo(
+                                            sunX + beamLen * cos(a1).toFloat(),
+                                            sunY + beamLen * sin(a1).toFloat()
+                                        )
+                                        lineTo(
+                                            sunX + beamLen * cos(a2).toFloat(),
+                                            sunY + beamLen * sin(a2).toFloat()
+                                        )
+                                        close()
+                                    }
+                                    drawPath(
+                                        path = beamPath,
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                Color(0xFFFEF9C3).copy(alpha = if (isDay) 0.16f else 0.08f),
+                                                Color(0xFFFDE047).copy(alpha = if (isDay) 0.06f else 0.02f),
+                                                Color.Transparent
+                                            ),
+                                            center = Offset(sunX, sunY),
+                                            radius = beamLen
+                                        )
                                     )
-                                    lineTo(
-                                        sunX + beamLen * cos(a2).toFloat(),
-                                        sunY + beamLen * sin(a2).toFloat()
-                                    )
-                                    close()
                                 }
-                                drawPath(
-                                    path = beamPath,
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            Color(0xFFFEF9C3).copy(alpha = if (isDay) 0.16f else 0.08f),
-                                            Color(0xFFFDE047).copy(alpha = if (isDay) 0.06f else 0.02f),
-                                            Color.Transparent
-                                        ),
-                                        center = Offset(sunX, sunY),
-                                        radius = beamLen
-                                    )
-                                )
                             }
 
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        Color(0xFFFFFBEB).copy(alpha = if (isDay) 0.85f else 0.48f),
-                                        Color(0xFFFACC15).copy(alpha = if (isDay) 0.42f else 0.20f),
+                                        (if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFFFBEB)).copy(alpha = (if (isDay) 0.85f else 0.48f) * sleepScale),
+                                        (if (sleepModeActive) Color(0xFF78350F) else Color(0xFFFACC15)).copy(alpha = (if (isDay) 0.42f else 0.20f) * sleepScale),
                                         Color.Transparent
                                     ),
                                     center = Offset(sunX, sunY),
@@ -720,15 +735,19 @@ fun SolarLiveSlideContent(
 
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    colors = if (isDay) {
-                                        listOf(
+                                    colors = when {
+                                        sleepModeActive -> listOf(
+                                            Color(0xFFB45309),
+                                            Color(0xFF92400E),
+                                            Color(0xFF451A03)
+                                        )
+                                        isDay -> listOf(
                                             Color(0xFFFFFFFF),
                                             Color(0xFFFEF9C3),
                                             Color(0xFFFDE047),
                                             Color(0xFFF59E0B)
                                         )
-                                    } else {
-                                        listOf(
+                                        else -> listOf(
                                             Color(0xFFFEF3C7),
                                             Color(0xFFFDBA74),
                                             Color(0xFFEA580C)
@@ -742,13 +761,13 @@ fun SolarLiveSlideContent(
                             )
 
                             drawCircle(
-                                color = Color(0xFFFFFBEB).copy(alpha = if (isDay) 0.65f else 0.35f),
+                                color = (if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFFFBEB)).copy(alpha = if (sleepModeActive) 0.32f else if (isDay) 0.65f else 0.35f),
                                 radius = sunRadius,
                                 center = Offset(sunX, sunY),
                                 style = Stroke(width = 1.4.dp.toPx())
                             )
 
-                            if (isDay) {
+                            if (isDay && !sleepModeActive) {
                                 val vx = cx - sunX
                                 val vy = horizonY * 0.65f - sunY
                                 drawCircle(
@@ -777,7 +796,7 @@ fun SolarLiveSlideContent(
                                 text = "Nascer · ${solarState.sunriseHm}",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFFDE68A),
+                                color = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFDE68A),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -786,7 +805,7 @@ fun SolarLiveSlideContent(
                                 Text(
                                     text = solarState.dayLengthLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = Color.White.copy(alpha = 0.78f),
+                                    color = if (sleepModeActive) Color(0xFF64748B) else Color.White.copy(alpha = 0.78f),
                                     maxLines = 1,
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 8.dp)
@@ -796,7 +815,7 @@ fun SolarLiveSlideContent(
                                 text = "Pôr · ${solarState.sunsetHm}",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFFDBA74),
+                                color = if (sleepModeActive) Color(0xFF9A3412) else Color(0xFFFDBA74),
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -806,6 +825,8 @@ fun SolarLiveSlideContent(
                     }
 
                     // 3. Bottom Strip: Responsive 3-card row on wide screens, 2 + 1 stack on narrow portrait screens
+                    val sunriseAccent = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFDE047)
+                    val sunsetAccent = if (sleepModeActive) Color(0xFF9A3412) else Color(0xFFFB923C)
                     if (narrowWidth) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -819,22 +840,25 @@ fun SolarLiveSlideContent(
                                     title = "Nascer do Sol",
                                     value = solarState.sunriseHm,
                                     subtitle = solarState.sunriseStatusLabel,
-                                    accentColor = Color(0xFFFDE047),
+                                    accentColor = sunriseAccent,
                                     compact = ultraTight,
+                                    sleepModeActive = sleepModeActive,
                                     modifier = Modifier.weight(1f).testTag("solar_sunrise_card")
                                 )
                                 SolarMetricPill(
                                     title = "Pôr do Sol",
                                     value = solarState.sunsetHm,
                                     subtitle = solarState.sunsetStatusLabel,
-                                    accentColor = Color(0xFFFB923C),
+                                    accentColor = sunsetAccent,
                                     compact = ultraTight,
+                                    sleepModeActive = sleepModeActive,
                                     modifier = Modifier.weight(1f).testTag("solar_countdown_card")
                                 )
                             }
                             MoonPhaseCard(
                                 moonInfo = solarState.moonInfo,
                                 compact = ultraTight,
+                                sleepModeActive = sleepModeActive,
                                 modifier = Modifier.fillMaxWidth().testTag("moon_phase_card")
                             )
                         }
@@ -847,8 +871,9 @@ fun SolarLiveSlideContent(
                                 title = "Nascer do Sol",
                                 value = solarState.sunriseHm,
                                 subtitle = solarState.sunriseStatusLabel,
-                                accentColor = Color(0xFFFDE047),
+                                accentColor = sunriseAccent,
                                 compact = ultraTight,
+                                sleepModeActive = sleepModeActive,
                                 modifier = Modifier.weight(0.95f).testTag("solar_sunrise_card")
                             )
 
@@ -856,14 +881,16 @@ fun SolarLiveSlideContent(
                                 title = "Pôr do Sol",
                                 value = solarState.sunsetHm,
                                 subtitle = solarState.sunsetStatusLabel,
-                                accentColor = Color(0xFFFB923C),
+                                accentColor = sunsetAccent,
                                 compact = ultraTight,
+                                sleepModeActive = sleepModeActive,
                                 modifier = Modifier.weight(1.05f).testTag("solar_countdown_card")
                             )
 
                             MoonPhaseCard(
                                 moonInfo = solarState.moonInfo,
                                 compact = ultraTight,
+                                sleepModeActive = sleepModeActive,
                                 modifier = Modifier.weight(1.25f).testTag("moon_phase_card")
                             )
                         }
@@ -882,7 +909,8 @@ private fun SolarLiveClockColumn(
     use24HourFormat: Boolean,
     nowSecondsOfDayOverride: Int?,
     nowMillisOverride: Long?,
-    compact: Boolean
+    compact: Boolean,
+    sleepModeActive: Boolean
 ) {
     var tickNowMillis by remember(nowMillisOverride) {
         mutableLongStateOf(nowMillisOverride ?: System.currentTimeMillis())
@@ -923,7 +951,7 @@ private fun SolarLiveClockColumn(
                     fontWeight = FontWeight.Bold,
                     fontFeatureSettings = "tnum"
                 ),
-                color = Color.White,
+                color = if (sleepModeActive) Color(0xFF94A3B8) else Color.White,
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.testTag("solar_live_clock")
@@ -934,7 +962,7 @@ private fun SolarLiveClockColumn(
                 text = periodLabel,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFFDE68A),
+                color = if (sleepModeActive) Color(0xFF9A5B13) else Color(0xFFFDE68A),
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.testTag("solar_live_period")
@@ -943,7 +971,7 @@ private fun SolarLiveClockColumn(
         Text(
             text = fullDate,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.76f),
+            color = if (sleepModeActive) Color(0xFF64748B) else Color.White.copy(alpha = 0.76f),
             textAlign = TextAlign.End,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -955,13 +983,21 @@ private fun SolarLiveClockColumn(
 private fun MoonPhaseCard(
     moonInfo: MoonPhaseInfo,
     compact: Boolean,
+    sleepModeActive: Boolean,
     modifier: Modifier = Modifier
 ) {
     val hideBackdrop = LocalHideContentBackdrop.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (hideBackdrop) Color.Transparent else Color(0xFF07101F).copy(alpha = 0.66f),
-        border = if (hideBackdrop) null else BorderStroke(1.dp, LocalSmartDeckColors.current.glassBorder.copy(alpha = 0.65f)),
+        color = when {
+            hideBackdrop -> Color.Transparent
+            sleepModeActive -> Color(0xFF03060E).copy(alpha = 0.60f)
+            else -> Color(0xFF07101F).copy(alpha = 0.66f)
+        },
+        border = if (hideBackdrop) null else BorderStroke(
+            1.dp,
+            LocalSmartDeckColors.current.glassBorder.copy(alpha = if (sleepModeActive) 0.30f else 0.65f)
+        ),
         modifier = modifier
     ) {
         Row(
@@ -974,8 +1010,10 @@ private fun MoonPhaseCard(
         ) {
             MoonPhaseIcon(
                 ageRatio = moonInfo.ageRatio,
-                size = if (compact) 28.dp else 36.dp
+                size = if (compact) 28.dp else 36.dp,
+                sleepModeActive = sleepModeActive
             )
+
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
@@ -983,7 +1021,7 @@ private fun MoonPhaseCard(
                 Text(
                     text = "Lua do Dia · Dia ${moonInfo.cycleDay} do ciclo",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color(0xFF93C5FD),
+                    color = if (sleepModeActive) Color(0xFF475569) else Color(0xFF93C5FD),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -994,7 +1032,7 @@ private fun MoonPhaseCard(
                         fontFamily = OutfitFontFamily,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = Color.White,
+                    color = if (sleepModeActive) Color(0xFF94A3B8) else Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1002,7 +1040,7 @@ private fun MoonPhaseCard(
                     Text(
                         text = "${moonInfo.illuminationPercent}% iluminada · ${moonInfo.nextMilestoneLabel}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = Color.White.copy(alpha = 0.76f),
+                        color = if (sleepModeActive) Color(0xFF64748B) else Color.White.copy(alpha = 0.76f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1015,19 +1053,20 @@ private fun MoonPhaseCard(
 @Composable
 private fun MoonPhaseIcon(
     ageRatio: Float,
-    size: Dp
+    size: Dp,
+    sleepModeActive: Boolean
 ) {
     Canvas(modifier = Modifier.size(size)) {
         val r = this.size.minDimension / 2f
         val center = Offset(this.size.width / 2f, this.size.height / 2f)
 
         drawCircle(
-            color = Color(0xFF1E293B),
+            color = if (sleepModeActive) Color(0xFF0F172A) else Color(0xFF1E293B),
             radius = r,
             center = center
         )
 
-        val litColor = Color(0xFFF8FAFC)
+        val litColor = if (sleepModeActive) Color(0xFF64748B) else Color(0xFFF8FAFC)
         val angle = ageRatio * 2.0 * PI
         val k = cos(angle).toFloat()
         val waxing = ageRatio < 0.5f
@@ -1052,7 +1091,7 @@ private fun MoonPhaseIcon(
 
         drawPath(path = litPath, color = litColor)
         drawCircle(
-            color = Color(0xFF93C5FD).copy(alpha = 0.55f),
+            color = (if (sleepModeActive) Color(0xFF475569) else Color(0xFF93C5FD)).copy(alpha = if (sleepModeActive) 0.32f else 0.55f),
             radius = r,
             center = center,
             style = Stroke(width = 1.2.dp.toPx())
@@ -1067,13 +1106,21 @@ private fun SolarMetricPill(
     subtitle: String,
     accentColor: Color,
     compact: Boolean,
+    sleepModeActive: Boolean,
     modifier: Modifier = Modifier
 ) {
     val hideBackdrop = LocalHideContentBackdrop.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (hideBackdrop) Color.Transparent else Color(0xFF07101F).copy(alpha = 0.66f),
-        border = if (hideBackdrop) null else BorderStroke(1.dp, LocalSmartDeckColors.current.glassBorder.copy(alpha = 0.65f)),
+        color = when {
+            hideBackdrop -> Color.Transparent
+            sleepModeActive -> Color(0xFF03060E).copy(alpha = 0.60f)
+            else -> Color(0xFF07101F).copy(alpha = 0.66f)
+        },
+        border = if (hideBackdrop) null else BorderStroke(
+            1.dp,
+            LocalSmartDeckColors.current.glassBorder.copy(alpha = if (sleepModeActive) 0.30f else 0.65f)
+        ),
         modifier = modifier
     ) {
         Column(
@@ -1106,7 +1153,7 @@ private fun SolarMetricPill(
                     fontWeight = FontWeight.Bold,
                     fontFeatureSettings = "tnum"
                 ),
-                color = Color.White,
+                color = if (sleepModeActive) Color(0xFF94A3B8) else Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1114,7 +1161,7 @@ private fun SolarMetricPill(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White.copy(alpha = 0.76f),
+                    color = if (sleepModeActive) Color(0xFF64748B) else Color.White.copy(alpha = 0.76f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
